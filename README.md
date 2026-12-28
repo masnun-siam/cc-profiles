@@ -1,20 +1,54 @@
+<div align="center">
+
 # cc-profiles
 
-Run **two (or more) Claude Code accounts at the same time**, sharing the same skills,
-agents, commands, plugins and settings.
+### 🔀 Two accounts. One terminal each. Zero logging out.
 
-Not "log out, log in". Two terminals, two accounts, two sets of usage limits, one
-identical setup.
+Run multiple Claude Code accounts **at the same time** — each with its own login,
+history and usage limits — while sharing every skill, agent, command, plugin and
+setting.
+
+> **The problem:** Claude Code has one login per machine. Two accounts means
+> logging out, logging in, and losing your place.
+>
+> **The fix:** one command per account. `cc-profile work` in one terminal,
+> `claude` in the other — both live, both fully configured.
+
+[![Install](https://img.shields.io/badge/install-one%20command-black?style=for-the-badge)](#install)
+[![Platform](https://img.shields.io/badge/macOS%20%2B%20Linux-no%20sudo-blue?style=for-the-badge)](#install)
+[![Deps](https://img.shields.io/badge/deps-bash%20%2B%20python3-green?style=for-the-badge)](#how-it-works)
+[![License](https://img.shields.io/badge/license-MIT-lightgrey?style=for-the-badge)](#license)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/masnun-siam/cc-profiles/main/install.sh | bash
 ```
 
-- **Parallel accounts** — each profile has its own login, history and usage limits.
-- **Shared setup** — add a skill, agent or plugin once and every profile has it.
-- **Custom endpoints** — point a profile at any base URL with its own key and models.
-- **One command per profile** — `cc-profile add work` gives you `cc_work`.
-- **Clean delete** — `cc-profile delete work` removes the profile and its command.
+</div>
+
+<p align="center">
+  <img src="assets/demo.gif" alt="Two Claude Code accounts running at the same time" width="960">
+</p>
+
+## ✨ Why cc-profiles
+
+- ⚡ **Parallel accounts** — each profile has its own login, history and usage limits.
+- 🧩 **Shared setup** — add a skill, agent or plugin once and every profile has it.
+- 🔌 **Custom endpoints** — point a profile at any base URL with its own key and models.
+- 🎯 **One command per profile** — `cc-profile add work` gives you `cc_work`.
+- 🧹 **Clean delete** — `cc-profile delete work` removes the profile and its command.
+
+## 🚀 Quick start
+
+```bash
+# 1. Install
+curl -fsSL https://raw.githubusercontent.com/masnun-siam/cc-profiles/main/install.sh | bash
+
+# 2. Open your second account (log in with /login on first run)
+cc-profile work
+
+# 3. Keep your first account running, right alongside it
+claude
+```
 
 | Command | What it does |
 |---|---|
@@ -68,12 +102,6 @@ echo "alias aic='cc-profile'" >> ~/.zshrc   # or ~/.bashrc
 ```
 
 ## Use
-
-```bash
-cc-profile work            # Claude Code as the "work" account
-cc-profile work -p "hi"    # extra args pass straight through to claude
-claude                     # your original account, in another terminal, at the same time
-```
 
 The first time you open a new profile, run `/login` inside it. That's it — profiles are
 created on demand, so a third account is just `cc-profile client-x`.
@@ -244,6 +272,14 @@ brew uninstall cc-profiles              # installed with Homebrew
 Nothing under `~/.claude` is ever modified — the script only reads from it and creates
 symlinks pointing at it.
 
+## Star history
+
+[![Star History Chart](https://api.star-history.com/svg?repos=masnun-siam/cc-profiles&type=Date)](https://star-history.com/#masnun-siam/cc-profiles&Date)
+
 ## License
 
 MIT
+
+---
+
+If cc-profiles saves you from logging out and back in, [give it a star](https://github.com/masnun-siam/cc-profiles) ⭐
