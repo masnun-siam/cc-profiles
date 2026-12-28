@@ -454,7 +454,43 @@ cmd_run() {
   exec "${CC_CLAUDE_BIN:-claude}" "$@"
 }
 
-[ $# -ge 1 ] || usage
+# Bare `cc-profile` on a terminal: pick a profile instead of printing usage.
+interactive_menu() {
+  [ -t 0 ] || usage
+  local -a names=()
+  if [ -d "$ROOT" ]; then
+    local d
+    for d in "$ROOT"/*/; do
+      [ -d "$d" ] && names+=("$(basename -- "$d")")
+    done
+  fi
+  local i
+  echo "cc-profile — which profile?"
+  for ((i = 0; i < ${#names[@]}; i++)); do
+    echo "  $((i + 1))) ${names[$i]}"
+  done
+  echo "  $(( ${#names[@]} + 1 ))) New profile…"
+  echo "  q) Quit"
+  local reply
+  read -r -p "Choose: " reply || usage
+  case "$reply" in
+    q|Q) exit 0;;
+    ''|*[!0-9]*) warn "not a number: $reply"; exit 2;;
+  esac
+  if [ "$reply" -le "${#names[@]}" ] && [ "${#names[@]}" -gt 0 ]; then
+    cmd_run "${names[$((reply - 1))]}"
+  elif [ "$reply" -eq $(( ${#names[@]} + 1 )) ]; then
+    local new_name
+    read -r -p "Profile name: " new_name || die "input closed before profile name"
+    cmd_run "$new_name"
+  else
+    warn "no such option: $reply"; exit 2
+  fi
+}
+
+if [ $# -eq 0 ]; then
+  interactive_menu
+fi
 case "$1" in
   -*|"") usage;;
   add) shift; cmd_add "$@";;
