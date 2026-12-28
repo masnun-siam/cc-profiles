@@ -15,11 +15,13 @@ jobs:
           bash -n test.sh
       - name: ShellCheck
         run: |
-          if command -v shellcheck >/dev/null; then
-            shellcheck -S warning bin/cc-profile install.sh test.sh
-          else
-            sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
-            shellcheck -S warning bin/cc-profile install.sh test.sh
+          if ! command -v shellcheck >/dev/null; then
+            if [ "$(uname -s)" = Darwin ]; then
+              brew install shellcheck
+            else
+              sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+            fi
           fi
+          shellcheck -S warning bin/cc-profile install.sh test.sh
       - name: Test suite
         run: bash test.sh
