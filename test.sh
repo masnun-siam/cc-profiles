@@ -142,6 +142,10 @@ $CC_BIN delete x -y >/dev/null 2>&1
 
 # --- install.sh, piped as in the README, from a local file:// copy ---
 I="$TMP/install"; mkdir -p "$I"
+# Isolate HOME so the alias-writing install never touches real shell profiles.
+export HOME="$TMP/home"; mkdir -p "$HOME/.config/fish"
+printf 'alias aic=custom\n' > "$HOME/.bashrc"   # pre-existing alias: must be updated in place
+: > "$HOME/.zshrc"; : > "$HOME/.profile"; : > "$HOME/.config/fish/config.fish"
 inst() { CC_PROFILE_BIN_DIR="$I" CC_PROFILES_URL="$1" bash < install.sh; }
 echo original > "$TMP/clone"; ln -s "$TMP/clone" "$I/cc-profile"
 inst "file://$PWD/bin/cc-profile" >/dev/null 2>&1 || fail "install failed"
@@ -153,5 +157,19 @@ for u in "$TMP/junk" "$TMP/missing"; do
 done
 cmp -s bin/cc-profile "$I/cc-profile" || fail "failed install damaged the existing one"
 [ "$(ls -A "$I")" = cc-profile ] || fail "install left temp files behind"
+# alias written to every existing shell profile; stale one updated in place
+grep -Fxq "alias aic='cc-profile'" "$HOME/.zshrc" || fail "cc alias missing from .zshrc"
+grep -Fxq "alias aic='cc-profile'" "$HOME/.profile" || fail "cc alias missing from .profile"
+grep -Fxq "alias aic cc-profile" "$HOME/.config/fish/config.fish" || fail "cc alias missing from fish config"
+grep -Fxq "alias aic='cc-profile'" "$HOME/.bashrc" || fail "stale cc alias not updated in .bashrc"
+grep -Fq "alias aic=custom" "$HOME/.bashrc" && fail "stale cc alias left behind in .bashrc"
+[ "$(grep -cF "alias aic='cc-profile'" "$HOME/.bashrc")" = 1 ] || fail "cc alias duplicated in .bashrc"
+[ -e "$HOME/.bashrc.bak" ] && fail "sed backup left behind"
+# re-installing updates the binary and leaves exactly one alias everywhere
+echo stale > "$I/cc-profile"
+inst "file://$PWD/bin/cc-profile" >/dev/null 2>&1 || fail "re-install failed"
+cmp -s bin/cc-profile "$I/cc-profile" || fail "re-install did not update the binary"
+[ "$(grep -cF "alias aic='cc-profile'" "$HOME/.zshrc")" = 1 ] || fail "cc alias duplicated on re-install"
+[ "$(grep -cF "alias aic='cc-profile'" "$HOME/.bashrc")" = 1 ] || fail "cc alias duplicated on re-install in .bashrc"
 
 echo "ok"
