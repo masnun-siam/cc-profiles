@@ -305,4 +305,34 @@ CC_PROFILE_SRC="$TMP/src2" $CC_BIN edit tg --shared settings.json >/dev/null
 if $CC_BIN edit tg --private nope >/dev/null 2>&1; then fail "--private accepted unknown item"; fi
 $CC_BIN delete tg -y >/dev/null
 
+# --- interactive picker: reserved/invalid/symlinked dirs are not profiles ---
+mkdir -p "$TMP/menu-root"/{add,delete,edit,box}
+ln -s "$TMP/victim" "$TMP/menu-root/linked"
+cat > "$TMP/tty_menu.py" <<'PY'
+import os, pty, select, sys
+expected = sys.argv[1].encode()
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", "-c", os.environ["CC_BIN"]])
+buf, answered = b"", False
+while True:
+    if not select.select([fd], [], [], 10)[0]:
+        os.kill(pid, 9); sys.exit("timed out: %r" % buf)
+    try: chunk = os.read(fd, 1024)
+    except OSError: break
+    if not chunk: break
+    buf += chunk
+    if not answered and b"Choose: " in buf:
+        os.write(fd, b"1\n"); answered = True
+status = os.waitpid(pid, 0)[1]
+assert answered, "no Choose prompt: %r" % buf
+assert b"1) box" in buf, "first option is not the only real profile: %r" % buf
+for bad in (b") add", b") delete", b") edit", b") linked"):
+    assert bad not in buf, "picker listed unusable entry %r: %r" % (bad, buf)
+assert expected in buf, "stub did not run for box: %r" % buf
+sys.exit(0 if status == 0 else 1)
+PY
+CC_PROFILE_ROOT="$TMP/menu-root" CC_BIN="$CC_BIN" python3 "$TMP/tty_menu.py" "$TMP/menu-root/box" \
+  || fail "interactive picker listed a reserved/invalid/symlinked dir or picked the wrong profile"
+
 echo "ok"
