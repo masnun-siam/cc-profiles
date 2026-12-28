@@ -188,7 +188,7 @@ os.replace(tmp, dst)
 cmd_add() {
   [ $# -ge 1 ] || usage
   set_profile "$1"; shift
-  local base_url="" key="" model="" small_model="" choice kind="" key_stdin="" interactive=""
+  local base_url="" key="" model="" small_model="" kind="" key_stdin="" interactive=""
   if [ $# -eq 0 ] && [ -t 0 ]; then interactive=1; fi
 
   while [ $# -gt 0 ]; do
@@ -349,7 +349,7 @@ cmd_edit() {
       fi
     done
     for item in "${shared_flags[@]}"; do
-      if [ -e "$DIR/$item" ] && [ ! -L "$DIR/$item" ]; then rm -rf -- "$DIR/$item"; fi
+      if [ -e "$DIR/$item" ] && [ ! -L "$DIR/$item" ]; then rm -rf -- "${DIR:?}/${item:?}"; fi
       if [ -e "$SRC/$item" ] || [ -L "$SRC/$item" ]; then ln -sfn "$SRC/$item" "$DIR/$item"; fi
     done
     write_private_items "${new_priv[@]}"
