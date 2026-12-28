@@ -459,9 +459,17 @@ interactive_menu() {
   [ -t 0 ] || usage
   local -a names=()
   if [ -d "$ROOT" ]; then
-    local d
+    local d name
     for d in "$ROOT"/*/; do
-      [ -d "$d" ] && names+=("$(basename -- "$d")")
+      d=${d%/}
+      # Only launchable profiles: skip stray directories, symlinked dirs, and
+      # names set_profile would reject (reserved commands, invalid characters).
+      [ -d "$d" ] && [ ! -L "$d" ] || continue
+      name=${d##*/}
+      case "$name" in
+        ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*|add|delete|edit) continue;;
+      esac
+      names+=("$name")
     done
   fi
   local i
