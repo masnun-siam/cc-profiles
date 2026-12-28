@@ -212,4 +212,50 @@ rm -f "$TMP/nopybin"/python*
 PATH="$TMP/bin:$TMP/launchers:$TMP/nopybin" CC_PROFILE_SRC="$TMP/src" $CC_BIN nopy >/dev/null 2>&1 || true
 [ "$(cat "$TMP/root/nopy/.claude.json")" = '{}' ] || fail "no-python3 fallback did not create empty .claude.json"
 
+# --- edit: endpoint merge, rotation, guards ---
+printf 'k1' | $CC_BIN add e1 --base-url https://gw.example --token-stdin --model m1 --small-model s1 >/dev/null
+E1="$TMP/root/e1/endpoint.json"
+printf 'k2' | $CC_BIN edit e1 --model m2 >/dev/null
+grep -q '"ANTHROPIC_MODEL": "m2"' "$E1" || fail "edit --model did not update"
+grep -q '"ANTHROPIC_AUTH_TOKEN": "k1"' "$E1" || fail "edit --model dropped the key"
+grep -q '"ANTHROPIC_DEFAULT_HAIKU_MODEL": "s1"' "$E1" || fail "edit --model dropped small model"
+printf 'k3' | $CC_BIN edit e1 --api-key-stdin >/dev/null
+grep -q '"ANTHROPIC_API_KEY": "k3"' "$E1" || fail "edit did not rotate to API key"
+grep -q AUTH_TOKEN "$E1" && fail "edit kept old token var"
+before=$(cat "$E1")
+if $CC_BIN edit e1 >/dev/null 2>&1; then fail "bare edit accepted"; fi
+if $CC_BIN edit missing --model x >/dev/null 2>&1; then fail "edit of unknown profile accepted"; fi
+if printf 'k' | $CC_BIN edit e1 --base-url ftp://x --token-stdin >/dev/null 2>&1; then fail "edit accepted bad base URL"; fi
+if printf 'k' | $CC_BIN edit e1 --base-url https://x --base-url https://y --token-stdin >/dev/null 2>&1; then fail "edit accepted duplicate --base-url"; fi
+if $CC_BIN edit t1 --model x >/dev/null 2>&1; then fail "edit --model on non-endpoint profile accepted"; fi
+[ "$(cat "$E1")" = "$before" ] || fail "failed edit changed endpoint.json"
+
+# --- edit: rename ---
+$CC_BIN add rn </dev/null >/dev/null
+$CC_BIN edit rn --rename rn2 >/dev/null
+[ -d "$TMP/root/rn2" ] || fail "rename did not move the profile"
+[ -e "$TMP/root/rn" ] && fail "rename left the old profile"
+[ -x "$L/cc_rn2" ] || fail "rename did not create the new launcher"
+[ -e "$L/cc_rn" ] && fail "rename left the old launcher"
+[ "$(cc_rn2)" = "$TMP/root/rn2" ] || fail "renamed launcher runs the wrong dir"
+$CC_BIN add other </dev/null >/dev/null
+if $CC_BIN edit rn2 --rename other >/dev/null 2>&1; then fail "rename onto an existing profile accepted"; fi
+$CC_BIN delete other -y >/dev/null
+$CC_BIN delete rn2 -y >/dev/null
+
+# --- edit: shared/private toggles ---
+mkdir -p "$TMP/src2"; printf '{"x":1}\n' > "$TMP/src2/settings.json"
+CC_PROFILE_SRC="$TMP/src2" $CC_BIN add tg </dev/null >/dev/null
+[ -L "$TMP/root/tg/settings.json" ] || fail "toggle test profile did not link settings.json"
+CC_PROFILE_SRC="$TMP/src2" $CC_BIN edit tg --private settings.json >/dev/null
+[ ! -L "$TMP/root/tg/settings.json" ] || fail "--private left the symlink"
+[ "$(cat "$TMP/root/tg/settings.json")" = '{"x":1}' ] || fail "--private did not copy the file"
+grep -q '"private"' "$TMP/root/tg/.cc-profile.json" || fail "private list not persisted"
+CC_PROFILE_SRC="$TMP/src2" $CC_BIN tg >/dev/null
+[ ! -L "$TMP/root/tg/settings.json" ] || fail "launch re-linked a private item"
+CC_PROFILE_SRC="$TMP/src2" $CC_BIN edit tg --shared settings.json >/dev/null
+[ -L "$TMP/root/tg/settings.json" ] || fail "--shared did not re-link"
+if $CC_BIN edit tg --private nope >/dev/null 2>&1; then fail "--private accepted unknown item"; fi
+$CC_BIN delete tg -y >/dev/null
+
 echo "ok"
