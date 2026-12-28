@@ -1,0 +1,25 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax check
+        run: |
+          bash -n bin/cc-profile
+          bash -n install.sh
+          bash -n test.sh
+      - name: ShellCheck
+        run: |
+          if command -v shellcheck >/dev/null; then
+            shellcheck -S warning bin/cc-profile install.sh test.sh
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+            shellcheck -S warning bin/cc-profile install.sh test.sh
+          fi
+      - name: Test suite
+        run: bash test.sh

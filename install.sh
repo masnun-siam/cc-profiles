@@ -14,6 +14,17 @@ main() {
   local url="${CC_PROFILES_URL:-https://raw.githubusercontent.com/masnun-siam/cc-profiles/$ref/bin/cc-profile}"
   local bin_dir="${CC_PROFILE_BIN_DIR:-$HOME/.local/bin}"
   local dest="$bin_dir/cc-profile" found rc
+  # tmp must stay global: the EXIT trap runs after this function returns,
+  # when a local would be unbound under set -u.
+  tmp=""
+  # Default rc file for the current shell/OS, or empty when none applies.
+  default_rc() {
+    case "${SHELL##*/}" in
+      zsh) printf '%s\n' "$HOME/.zshrc";;
+      bash) if [ "$(uname -s)" = Darwin ]; then printf '%s\n' "$HOME/.bash_profile"; else printf '%s\n' "$HOME/.bashrc"; fi;;
+      *) printf '%s\n' "$HOME/.profile";;
+    esac
+  }
 
   case "$(uname -s)" in Darwin|Linux) ;; *) die "only macOS and Linux are supported";; esac
   command -v curl >/dev/null || die "curl is required"
@@ -38,7 +49,14 @@ main() {
     local file="$1" pattern="$2" line="$3"
     grep -Fxq "$line" "$file" 2>/dev/null && return 0
     if grep -Eq "$pattern" "$file" 2>/dev/null; then
-      sed -Ei.bak "s|$pattern|$line|" "$file" && rm -f "$file.bak"
+      # Portable in-place replace of the first matching line (GNU and BSD
+      # sed differ on -i). awk rewrites via a temp file, then renames.
+      local tmpf; tmpf=$(mktemp "${file}.XXXXXX") || die "cannot create temp file for $file"
+      awk -v pat="$pattern" -v repl="$line" '
+        !done && $0 ~ pat { print repl; done=1; next }
+        { print }
+        END { if (!done) print repl }
+      ' "$file" > "$tmpf" && mv -f "$tmpf" "$file" || { rm -f "$tmpf"; die "failed to update alias in $file"; }
       echo "Updated cc alias in $file"
     else
       printf '\n%s\n' "$line" >> "$file"
@@ -51,11 +69,8 @@ main() {
   [ -f "$HOME/.bash_profile" ] && rc_files+=("$HOME/.bash_profile")
   [ -f "$HOME/.profile" ] && rc_files+=("$HOME/.profile")
   if [ ${#rc_files[@]} -eq 0 ]; then
-    case "${SHELL##*/}" in
-      zsh) rc_files=("$HOME/.zshrc");;
-      bash) if [ "$(uname -s)" = Darwin ]; then rc_files=("$HOME/.bash_profile"); else rc_files=("$HOME/.bashrc"); fi;;
-      *) rc_files=("$HOME/.profile");;
-    esac
+    read -r _rc <<< "$(default_rc)"
+    rc_files=("$_rc")
   fi
   local f
   for f in "${rc_files[@]}"; do
@@ -75,8 +90,7 @@ main() {
       fi;;
     *)
       case "${SHELL##*/}" in
-        zsh) rc="$HOME/.zshrc";;
-        bash) if [ "$(uname -s)" = Darwin ]; then rc="$HOME/.bash_profile"; else rc="$HOME/.bashrc"; fi;;
+        zsh|bash) rc=$(default_rc);;
         *) rc="";;
       esac
       echo "$bin_dir is not on your PATH yet."
