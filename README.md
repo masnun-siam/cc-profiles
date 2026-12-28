@@ -50,14 +50,6 @@ cc-profile work
 claude
 ```
 
-| Command | What it does |
-|---|---|
-| `cc-profile <name> [claude args]` | open a profile, creating it if needed |
-| `cc_<name> [claude args]` | the same, as its own command |
-| `cc-profile add <name>` | create a profile, optionally with a custom URL and key |
-| `cc-profile edit <name>` | change a profile's endpoint, rename it, or toggle shared items |
-| `cc-profile delete <name>` | delete a profile and its command |
-
 ## How it works
 
 Claude Code keeps all of its state in one directory, overridable with the
@@ -70,41 +62,71 @@ server list into a new profile, and to save custom endpoints).
 
 ## Install
 
-macOS and Linux, no sudo:
+> macOS and Linux · no sudo · bash 3.2+ (stock macOS works)
+
+**1 — Install**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/masnun-siam/cc-profiles/main/install.sh | bash
 ```
 
-This puts `cc-profile` in `~/.local/bin` and, if that isn't on your `PATH`, prints the
-line to add. Run it again to update. To install elsewhere or pin a tag, set
-`CC_PROFILE_BIN_DIR` or `CC_PROFILES_REF` on the `bash` side of the pipe:
-`curl ... | CC_PROFILE_BIN_DIR=~/bin bash`.
+Puts `cc-profile` in `~/.local/bin` (prints the `PATH` line if needed). Re-run to update.
 
-With Homebrew:
+**2 — Open your second account**
+
+```bash
+cc-profile work   # first run: /login inside it
+```
+
+**3 — Keep both running**
+
+```bash
+claude            # your original account, in another terminal
+```
+
+<details>
+<summary>Other install options</summary>
+
+**Homebrew**
 
 ```bash
 brew install masnun-siam/tap/cc-profiles
 ```
 
-Or from a clone:
+**From a clone**
 
 ```bash
 git clone https://github.com/masnun-siam/cc-profiles.git
 sudo ln -s "$PWD/cc-profiles/bin/cc-profile" /usr/local/bin/cc-profile
 ```
 
-Optionally shorten it. Do **not** name it `cc` on `$PATH` — that's the C compiler.
-An interactive shell alias is safe, since aliases don't affect scripts or `make`:
+**Custom location / pinned tag** — set vars on the `bash` side of the pipe:
+
+```bash
+curl ... | CC_PROFILE_BIN_DIR=~/bin bash
+curl ... | CC_PROFILES_REF=v1.0.0 bash
+```
+
+**Short alias** (do *not* name it `cc` — that's the C compiler):
 
 ```bash
 echo "alias aic='cc-profile'" >> ~/.zshrc   # or ~/.bashrc
 ```
 
+</details>
+
 ## Use
 
-The first time you open a new profile, run `/login` inside it. That's it — profiles are
-created on demand, so a third account is just `cc-profile client-x`.
+Profiles are created on demand — a third account is just `cc-profile client-x`.
+No profile in mind? Run bare `cc-profile` in a terminal and pick from a menu.
+
+| 🎯 | Command | What it does |
+|---|---|---|
+| ▶️ | `cc-profile <name> [claude args]` | Open a profile, creating it if needed |
+| ⚡ | `cc_<name> [claude args]` | Same, as its own command |
+| ➕ | `cc-profile add <name>` | Create it first — subscription or custom endpoint |
+| ✏️ | `cc-profile edit <name>` | Endpoint, rename, or shared/private toggles |
+| 🗑️ | `cc-profile delete <name>` | Remove profile + its command (`-y` to skip confirm) |
 
 Profiles live in `~/.claude-profiles/<name>/`. Names can use letters, digits, `.`, `_`
 and `-`; `add` and `delete` are reserved.
