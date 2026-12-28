@@ -6,6 +6,23 @@ agents, commands, plugins and settings.
 Not "log out, log in". Two terminals, two accounts, two sets of usage limits, one
 identical setup.
 
+```bash
+curl -fsSL https://raw.githubusercontent.com/masnun-siam/cc-profiles/main/install.sh | bash
+```
+
+- **Parallel accounts** — each profile has its own login, history and usage limits.
+- **Shared setup** — add a skill, agent or plugin once and every profile has it.
+- **Custom endpoints** — point a profile at any base URL with its own key and models.
+- **One command per profile** — `cc-profile add work` gives you `cc_work`.
+- **Clean delete** — `cc-profile delete work` removes the profile and its command.
+
+| Command | What it does |
+|---|---|
+| `cc-profile <name> [claude args]` | open a profile, creating it if needed |
+| `cc_<name> [claude args]` | the same, as its own command |
+| `cc-profile add <name>` | create a profile, optionally with a custom URL and key |
+| `cc-profile delete <name>` | delete a profile and its command |
+
 ## How it works
 
 Claude Code keeps all of its state in one directory, overridable with the
@@ -13,16 +30,29 @@ Claude Code keeps all of its state in one directory, overridable with the
 logins. That is the entire trick — this script just creates the second directory and
 symlinks the shared parts back to your main `~/.claude`, so you configure things once.
 
-About 50 lines of bash. No dependencies beyond `bash` and `python3` (used once, to
-copy your MCP server list into a new profile).
+One bash script. No dependencies beyond `bash` and `python3` (used to copy your MCP
+server list into a new profile, and to save custom endpoints).
 
 ## Install
+
+macOS and Linux, no sudo:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/masnun-siam/cc-profiles/main/install.sh | bash
+```
+
+This puts `cc-profile` in `~/.local/bin` and, if that isn't on your `PATH`, prints the
+line to add. Run it again to update. To install elsewhere or pin a tag, set
+`CC_PROFILE_BIN_DIR` or `CC_PROFILES_REF` on the `bash` side of the pipe:
+`curl ... | CC_PROFILE_BIN_DIR=~/bin bash`.
+
+With Homebrew:
 
 ```bash
 brew install masnun-siam/tap/cc-profiles
 ```
 
-Or without Homebrew:
+Or from a clone:
 
 ```bash
 git clone https://github.com/masnun-siam/cc-profiles.git
@@ -47,7 +77,56 @@ claude                     # your original account, in another terminal, at the 
 The first time you open a new profile, run `/login` inside it. That's it — profiles are
 created on demand, so a third account is just `cc-profile client-x`.
 
-Profiles live in `~/.claude-profiles/<name>/`.
+Profiles live in `~/.claude-profiles/<name>/`. Names can use letters, digits, `.`, `_`
+and `-`; `add` and `delete` are reserved.
+
+### One command per profile
+
+Every profile also gets its own executable, `~/.local/bin/cc_<name>`, created by `add`
+or on first run:
+
+```bash
+cc_work                    # same as: cc-profile work
+cc_work -p "hi"
+```
+
+An existing file with that name that isn't the profile's own launcher is left alone.
+
+### Custom base URL and key
+
+```bash
+cc-profile add gateway     # asks for base URL, token or API key, and optional models
+```
+
+Leave the base URL blank for a normal profile that uses `/login`. For scripts, pass
+flags and send the key on stdin, which keeps it out of `ps` and your shell history:
+
+```bash
+printf '%s' "$MY_TOKEN" | cc-profile add gateway \
+  --base-url https://gateway.example.com --token-stdin \
+  --model my-model --small-model my-small-model
+```
+
+Use `--token-stdin` for a bearer token (`ANTHROPIC_AUTH_TOKEN`) or `--api-key-stdin` for
+an API key (`ANTHROPIC_API_KEY`). `--model` also covers the `opus` and `sonnet` aliases;
+`--small-model` covers `haiku`. Run `add` again to replace the endpoint or rotate the key.
+
+With an API key, Claude Code asks on first launch whether to use it. Choose **Yes**; the
+default is No, which sends you to the login screen.
+
+The key is stored **in plain text** in `~/.claude-profiles/<name>/endpoint.json`,
+readable only by you (mode 600). These profiles don't accept `--settings`, because it
+would override that file.
+
+### Delete a profile
+
+```bash
+cc-profile delete work     # asks first; -y skips the question
+```
+
+Removes the profile folder (login or key, session history) and its `cc_work` executable.
+Your shared `~/.claude` is untouched. On macOS, run `/logout` in the profile first: its
+Keychain entry lives outside the folder.
 
 ## What's shared, what isn't
 
@@ -69,7 +148,7 @@ and every profile has it, at the same version, with the same data.
 **Separate** — each profile gets its own:
 
 ```
-credentials  .claude.json  projects  sessions
+credentials  endpoint.json  .claude.json  projects  sessions
 history.jsonl  todos  shell-snapshots
 ```
 
@@ -102,6 +181,7 @@ deliberately never copied — that's the identity being split.
 |---|---|---|
 | `CC_PROFILE_ROOT` | `~/.claude-profiles` | where profiles live |
 | `CC_PROFILE_SRC` | `~/.claude` | config directory to share from |
+| `CC_PROFILE_BIN_DIR` | `~/.local/bin` | where `cc_<name>` executables go, and where `install.sh` installs |
 | `CC_CLAUDE_BIN` | `claude` | binary to exec |
 | `CC_CLAUDE_ARGS` | *(empty)* | args prepended to every run |
 
@@ -121,7 +201,7 @@ bash test.sh
 Builds a throwaway profile in a temp directory against a stub `claude`, then asserts
 the shared symlinks resolve, the private state is absent, the seeded config has
 `mcpServers` and no `oauthAccount`, re-running is idempotent, and bad usage exits
-non-zero. Touches nothing real.
+non-zero. It also covers launchers, custom endpoints, delete and `install.sh`. Touches nothing real.
 
 Then the live check:
 
@@ -133,12 +213,15 @@ Then the live check:
 
 ## Uninstall
 
+Run `cc-profile delete <name>` for each profile, then remove the script and any alias:
+
 ```bash
-rm -rf ~/.claude-profiles
+rm ~/.local/bin/cc-profile              # installed with curl
+brew uninstall cc-profiles              # installed with Homebrew
 ```
 
-and remove the alias. Nothing under `~/.claude` is ever modified — the script only
-reads from it and creates symlinks pointing at it.
+Nothing under `~/.claude` is ever modified — the script only reads from it and creates
+symlinks pointing at it.
 
 ## License
 

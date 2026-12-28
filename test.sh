@@ -8,11 +8,21 @@ CC_BIN="${CC_BIN:-./bin/cc-profile}"
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
-printf '#!/bin/sh\necho "$CLAUDE_CONFIG_DIR"\n' > "$TMP/bin/claude"
+# Exported once so no call below can touch the real ~/.local/bin or profiles.
+export CC_PROFILE_BIN_DIR="$TMP/launchers"
+export CC_PROFILE_ROOT="$TMP/root"
+unset CC_CLAUDE_ARGS CC_CLAUDE_BIN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+cat > "$TMP/bin/claude" <<'STUB'
+#!/bin/sh
+echo "$CLAUDE_CONFIG_DIR"
+for a in "$@"; do echo "arg:$a"; done
+[ -z "${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}" ] || echo "inherited-key"
+STUB
 chmod +x "$TMP/bin/claude"
+export PATH="$TMP/launchers:$TMP/bin:$PATH"
 
 DIR="$TMP/root/t1"
-out=$(CC_PROFILE_ROOT="$TMP/root" PATH="$TMP/bin:$PATH" $CC_BIN t1)
+out=$($CC_BIN t1)
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
@@ -38,7 +48,7 @@ done
 mkdir -p "$DIR/skills"/.keep 2>/dev/null || true
 rm -f "$DIR/skills" 2>/dev/null || true
 mkdir -p "$DIR/skills"
-CC_PROFILE_ROOT="$TMP/root" PATH="$TMP/bin:$PATH" $CC_BIN t1 >/dev/null 2>&1
+$CC_BIN t1 >/dev/null 2>&1
 [ -L "$DIR/skills" ] && fail "clobbered a real skills dir"
 [ -e "$DIR/skills/skills" ] && fail "nested a link inside a real skills dir"
 rmdir "$DIR/skills"
@@ -52,11 +62,96 @@ assert "oauthAccount" not in d, "oauthAccount leaked into seeded .claude.json"
 PY
 
 # second run is idempotent
-CC_PROFILE_ROOT="$TMP/root" PATH="$TMP/bin:$PATH" $CC_BIN t1 >/dev/null
+$CC_BIN t1 >/dev/null
 
 # bad usage is rejected
-if CC_PROFILE_ROOT="$TMP/root" PATH="$TMP/bin:$PATH" $CC_BIN 2>/dev/null; then
+if $CC_BIN 2>/dev/null; then
   fail "missing profile name should exit non-zero"
 fi
+
+for n in ../x .hidden a/b "a b" add delete; do
+  if $CC_BIN add "$n" </dev/null >/dev/null 2>&1; then fail "accepted profile name '$n'"; fi
+done
+
+# --- launcher ---
+L="$TMP/launchers"
+[ -x "$L/cc_t1" ] || fail "first run did not create cc_t1"
+out=$(cd / && cc_t1 -p "two words")
+[ "$out" = "$DIR
+arg:-p
+arg:two words" ] || fail "launcher output: $out"
+
+# --- custom endpoint ---
+KEY='s3"cr\et '"'"'$x'
+out=$(printf '%s\n' "$KEY" | $CC_BIN add gw --base-url https://gw.example/v1 --token-stdin \
+  --model big --small-model tiny 2>&1)
+case "$out" in *s3*) fail "key printed by add";; esac
+E="$TMP/root/gw/endpoint.json"
+KEY="$KEY" python3 - "$E" <<'PY' || fail "endpoint.json is wrong"
+import json, os, stat, sys
+assert stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == 0o600
+assert json.load(open(sys.argv[1])) == {"env": {
+    "ANTHROPIC_BASE_URL": "https://gw.example/v1",
+    "ANTHROPIC_AUTH_TOKEN": os.environ["KEY"],
+    "ANTHROPIC_MODEL": "big",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "big",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "big",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "tiny",
+}}
+PY
+out=$(ANTHROPIC_API_KEY=other ANTHROPIC_AUTH_TOKEN=other cc_gw hi)
+[ "$out" = "$TMP/root/gw
+arg:--settings
+arg:$E
+arg:hi" ] || fail "endpoint run: $out"
+if cc_gw --settings x >/dev/null 2>&1; then fail "--settings allowed on an endpoint profile"; fi
+
+# re-adding rotates the key; re-adding without a URL keeps the endpoint
+printf 'new' | $CC_BIN add gw --base-url https://gw.example --api-key-stdin >/dev/null
+grep -q '"ANTHROPIC_API_KEY": "new"' "$E" || fail "key not rotated"
+grep -q AUTH_TOKEN "$E" && fail "old token kept"
+$CC_BIN add gw </dev/null >/dev/null
+grep -q '"new"' "$E" || fail "endpoint lost on plain re-add"
+
+# bad add usage creates nothing
+bad() { if printf 'k' | $CC_BIN add bad "$@" >/dev/null 2>&1; then fail "add accepted: $*"; fi; }
+bad --base-url https://x
+bad --base-url ftp://x --token-stdin
+bad --token-stdin
+bad --model m
+bad --base-url https://x --token-stdin --api-key-stdin
+if $CC_BIN add bad --base-url https://x --token-stdin </dev/null >/dev/null 2>&1; then fail "empty key accepted"; fi
+[ -e "$TMP/root/bad" ] && fail "failed add left a profile behind"
+
+# --- delete ---
+if $CC_BIN delete gw </dev/null >/dev/null 2>&1; then fail "deleted without confirmation"; fi
+[ -f "$E" ] || fail "refused delete still removed files"
+$CC_BIN delete gw -y >/dev/null
+[ -e "$TMP/root/gw" ] && fail "profile folder survived delete"
+[ -e "$L/cc_gw" ] && fail "launcher survived delete"
+if $CC_BIN delete gw -y >/dev/null 2>&1; then fail "deleting an unknown profile should fail"; fi
+
+# shared files and unrelated executables survive
+mkdir -p "$TMP/src/skills"; echo keep > "$TMP/src/skills/s"
+echo mine > "$L/cc_x"
+CC_PROFILE_SRC="$TMP/src" $CC_BIN add x </dev/null >/dev/null 2>&1
+[ -L "$TMP/root/x/skills" ] || fail "test profile did not link skills"
+$CC_BIN delete x -y >/dev/null 2>&1
+[ "$(cat "$TMP/src/skills/s")" = keep ] || fail "delete followed a symlink into the shared config"
+[ "$(cat "$L/cc_x")" = mine ] || fail "touched an executable we don't own"
+
+# --- install.sh, piped as in the README, from a local file:// copy ---
+I="$TMP/install"; mkdir -p "$I"
+inst() { CC_PROFILE_BIN_DIR="$I" CC_PROFILES_URL="$1" bash < install.sh; }
+echo original > "$TMP/clone"; ln -s "$TMP/clone" "$I/cc-profile"
+inst "file://$PWD/bin/cc-profile" >/dev/null 2>&1 || fail "install failed"
+[ -x "$I/cc-profile" ] && cmp -s bin/cc-profile "$I/cc-profile" || fail "installed file is wrong"
+[ "$(cat "$TMP/clone")" = original ] || fail "install wrote through a symlink"
+echo "<html>" > "$TMP/junk"
+for u in "$TMP/junk" "$TMP/missing"; do
+  if inst "file://$u" >/dev/null 2>&1; then fail "installed from a bad download"; fi
+done
+cmp -s bin/cc-profile "$I/cc-profile" || fail "failed install damaged the existing one"
+[ "$(ls -A "$I")" = cc-profile ] || fail "install left temp files behind"
 
 echo "ok"

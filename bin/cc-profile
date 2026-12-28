@@ -2,39 +2,68 @@
 # Run a second (third, ...) Claude Code account in parallel with your main one.
 #   cc-profile work            -> opens Claude Code as the "work" account
 #   cc-profile work -p "hi"    -> args pass through to claude
+#   cc-profile add work        -> create it first, optionally with a custom base URL + key
+#   cc-profile delete work     -> remove its folder and its cc_work executable
 set -euo pipefail
 
 SRC="${CC_PROFILE_SRC:-$HOME/.claude}"
 ROOT="${CC_PROFILE_ROOT:-$HOME/.claude-profiles}"
+BIN_DIR="${CC_PROFILE_BIN_DIR:-$HOME/.local/bin}"
 
 # Shared with the main config dir via symlink. Adding a skill/agent/command/plugin
 # to ~/.claude shows up in every profile immediately — whole directories are linked.
 SHARED=(skills agents commands hooks plugins CLAUDE.md settings.json output-styles statusline-command.sh)
 
-usage() { echo "usage: ${0##*/} <profile> [claude args...]" >&2; exit 2; }
-[ $# -ge 1 ] || usage
-case "$1" in -*|"") usage;; esac
+usage() {
+  local me="${0##*/}"
+  cat >&2 <<USAGE
+usage: $me <profile> [claude args...]
+       $me add <profile> [--base-url URL (--token-stdin | --api-key-stdin)]
+           [--model MODEL] [--small-model MODEL]
+       $me delete <profile> [-y]
+USAGE
+  exit 2
+}
+warn() { echo "cc-profile: $1" >&2; }
+die() { warn "$1"; exit 1; }
 
-PROFILE=$1; shift
-DIR="$ROOT/$PROFILE"
+# Sets PROFILE and DIR. Strict because delete runs `rm -rf` on the result.
+set_profile() {
+  local LC_ALL=C
+  case "$1" in
+    ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*)
+      die "invalid profile name '$1' (use letters, digits, '.', '_', '-'; start with a letter or digit)";;
+    add|delete) die "'$1' is a command, not a profile name";;
+  esac
+  PROFILE=$1
+  # Absolute, so launchers work from any directory.
+  if [ -d "$ROOT" ]; then ROOT=$(cd "$ROOT" && pwd); fi
+  DIR="$ROOT/$PROFILE"
+  ENDPOINT="$DIR/endpoint.json"
+  LAUNCHER="$BIN_DIR/cc_$PROFILE"
+}
 
-mkdir -p "$DIR"
+setup_profile() {
+  mkdir -p "$ROOT"
+  set_profile "$PROFILE"
+  mkdir -p "$DIR"
 
-for name in "${SHARED[@]}"; do
-  [ -e "$SRC/$name" ] || continue
-  # Never link into a real directory the profile already built on its own —
-  # `ln -sfn` would nest the link inside it instead of replacing it.
-  if [ -e "$DIR/$name" ] && [ ! -L "$DIR/$name" ]; then
-    echo "cc-profile: $name already exists in $PROFILE, leaving it alone" >&2
-    continue
-  fi
-  ln -sfn "$SRC/$name" "$DIR/$name"
-done
+  local name
+  for name in "${SHARED[@]}"; do
+    [ -e "$SRC/$name" ] || continue
+    # Never link into a real directory the profile already built on its own —
+    # `ln -sfn` would nest the link inside it instead of replacing it.
+    if [ -e "$DIR/$name" ] && [ ! -L "$DIR/$name" ]; then
+      warn "$name already exists in $PROFILE, leaving it alone"
+      continue
+    fi
+    ln -sfn "$SRC/$name" "$DIR/$name"
+  done
 
-# Seed MCP servers once, from the main config. Never copy oauthAccount — that is
-# the identity we are deliberately splitting.
-if [ ! -e "$DIR/.claude.json" ] && [ -f "$HOME/.claude.json" ] && command -v python3 >/dev/null; then
-  python3 - "$HOME/.claude.json" "$DIR/.claude.json" <<'PY'
+  # Seed MCP servers once, from the main config. Never copy oauthAccount — that is
+  # the identity we are deliberately splitting.
+  if [ ! -e "$DIR/.claude.json" ] && [ -f "$HOME/.claude.json" ] && command -v python3 >/dev/null; then
+    python3 - "$HOME/.claude.json" "$DIR/.claude.json" <<'PY'
 import json, sys
 src, dst = sys.argv[1], sys.argv[2]
 with open(src) as f:
@@ -42,22 +71,213 @@ with open(src) as f:
 with open(dst, "w") as f:
     json.dump({"mcpServers": d.get("mcpServers", {})}, f, indent=2)
 PY
-  chmod 600 "$DIR/.claude.json"
-elif [ ! -e "$DIR/.claude.json" ]; then
-  # No python3: start clean and let `claude mcp add` populate it.
-  printf '{}\n' > "$DIR/.claude.json"
-  chmod 600 "$DIR/.claude.json"
-fi
+    chmod 600 "$DIR/.claude.json"
+  elif [ ! -e "$DIR/.claude.json" ]; then
+    # No python3: start clean and let `claude mcp add` populate it.
+    printf '{}\n' > "$DIR/.claude.json"
+    chmod 600 "$DIR/.claude.json"
+  fi
+}
 
-# Extra args prepended to every run. Empty by default; set it if your normal
-# `claude` invocation carries flags you want profiles to inherit, e.g.
-#   export CC_CLAUDE_ARGS="--allow-dangerously-skip-permissions"
-CLAUDE_BIN="${CC_CLAUDE_BIN:-claude}"
+# The marker names the profile folder, so we only ever replace or delete a file
+# that we wrote for this exact profile.
+launcher_marker() { printf '# cc-profiles launcher for %s' "$DIR"; }
+owns_launcher() { [ -f "$LAUNCHER" ] && grep -Fxq -- "$(launcher_marker)" "$LAUNCHER"; }
 
-export CLAUDE_CONFIG_DIR="$DIR"
-if [ -n "${CC_CLAUDE_ARGS:-}" ]; then
-  # Deliberately unquoted: CC_CLAUDE_ARGS is a flag list, not one argument.
-  # shellcheck disable=SC2086
-  exec "$CLAUDE_BIN" $CC_CLAUDE_ARGS "$@"
-fi
-exec "$CLAUDE_BIN" "$@"
+# Never fatal: a profile is usable without its shortcut.
+install_launcher() {
+  local self=$0 content
+  # Absolute but not symlink-resolved: Homebrew's bin/ link survives upgrades,
+  # the versioned path behind it does not.
+  case "$self" in */*) ;; *) self=$(command -v -- "$self") ;; esac
+  self="$(cd "$(dirname "$self")" && pwd)/${self##*/}"
+
+  content=$(printf '#!/usr/bin/env bash\n%s\nexport CC_PROFILE_ROOT=%q\nexec %q %q "$@"' \
+    "$(launcher_marker)" "$ROOT" "$self" "$PROFILE")
+
+  if [ -e "$LAUNCHER" ] || [ -L "$LAUNCHER" ]; then
+    if ! owns_launcher; then
+      warn "$LAUNCHER exists and is not this profile's launcher, leaving it alone"
+      return 0
+    fi
+    [ "$(cat "$LAUNCHER")" != "$content" ] || return 0
+  fi
+  if ! { mkdir -p "$BIN_DIR" && printf '%s\n' "$content" > "$LAUNCHER" && chmod 755 "$LAUNCHER"; }; then
+    warn "could not write $LAUNCHER"
+    return 0
+  fi
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) warn "$BIN_DIR is not on your PATH, so cc_$PROFILE won't be found" ;;
+  esac
+}
+
+# Writes a Claude settings file. The key arrives on stdin, never in argv.
+write_endpoint() {
+  local base_url=$1 key_var=$2 model=$3 small_model=$4
+  python3 -I -c '
+import json, os, sys
+dst, url, key_var, model, small = sys.argv[1:]
+env = {"ANTHROPIC_BASE_URL": url, key_var: sys.stdin.read()}
+if model:
+    for k in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL"):
+        env[k] = model
+if small:
+    env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = small
+tmp = dst + ".tmp"
+if os.path.exists(tmp):
+    os.remove(tmp)
+with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+    json.dump({"env": env}, f, indent=2)
+    f.write("\n")
+os.replace(tmp, dst)
+' "$ENDPOINT" "$base_url" "$key_var" "$model" "$small_model"
+}
+
+cmd_add() {
+  [ $# -ge 1 ] || usage
+  set_profile "$1"; shift
+  local base_url="" key_var="" key="" model="" small_model="" choice interactive=""
+  if [ $# -eq 0 ] && [ -t 0 ]; then interactive=1; fi
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --base-url|--model|--small-model)
+        [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"
+        case "$1" in
+          --base-url) base_url=$2;;
+          --model) model=$2;;
+          --small-model) small_model=$2;;
+        esac
+        shift 2;;
+      --token-stdin|--api-key-stdin)
+        [ -z "$key_var" ] || die "use only one of --token-stdin and --api-key-stdin"
+        if [ "$1" = --token-stdin ]; then key_var=ANTHROPIC_AUTH_TOKEN; else key_var=ANTHROPIC_API_KEY; fi
+        shift;;
+      *) warn "unknown option for add: $1"; usage;;
+    esac
+  done
+
+  if [ -n "$interactive" ]; then
+    read -r -p "Base URL (blank for a normal Claude login): " base_url
+    if [ -n "$base_url" ]; then
+      read -r -p "Auth type: 1) bearer token  2) API key [1]: " choice
+      case "$choice" in
+        ""|1) key_var=ANTHROPIC_AUTH_TOKEN;;
+        2) key_var=ANTHROPIC_API_KEY;;
+        *) die "choose 1 or 2";;
+      esac
+    fi
+  elif [ -z "$base_url" ] && [ -n "$key_var$model$small_model" ]; then
+    die "--base-url is required with the other options"
+  fi
+
+  if [ -n "$base_url" ]; then
+    case "$base_url" in http://?*|https://?*) ;; *) die "base URL must start with http:// or https://";; esac
+    [ -n "$key_var" ] || die "--base-url needs --token-stdin or --api-key-stdin"
+    command -v python3 >/dev/null || die "python3 is required for custom endpoints"
+    if [ -t 0 ]; then
+      read -r -s -p "Key/token (hidden): " key; echo >&2
+    else
+      IFS= read -r key || [ -n "$key" ] || die "no key on stdin"
+    fi
+    key=${key%$'\r'}
+    [ -n "$key" ] || die "key/token is empty"
+    if [ -n "$interactive" ]; then
+      read -r -p "Main model (blank for default): " model
+      read -r -p "Small/fast model (blank for default): " small_model
+    fi
+  fi
+
+  setup_profile
+  if [ -n "$base_url" ]; then
+    printf '%s' "$key" | write_endpoint "$base_url" "$key_var" "$model" "$small_model"
+  fi
+  install_launcher
+
+  echo "Profile '$PROFILE' is ready: $DIR"
+  if owns_launcher; then echo "Run it with: cc_$PROFILE"; else echo "Run it with: ${0##*/} $PROFILE"; fi
+  if [ -f "$ENDPOINT" ]; then
+    [ -n "$base_url" ] || echo "Its existing custom endpoint is unchanged."
+    # Claude Code defaults that prompt to "No", which leads to a login screen.
+    if [ "$key_var" = ANTHROPIC_API_KEY ]; then
+      echo "On first launch, answer Yes when Claude Code asks whether to use the API key."
+    fi
+  else
+    echo "Then run /login inside it."
+  fi
+}
+
+cmd_delete() {
+  local yes="" name="" arg reply=""
+  for arg in "$@"; do
+    case "$arg" in
+      -y|--yes) yes=1;;
+      -*) usage;;
+      *) [ -z "$name" ] || usage; name=$arg;;
+    esac
+  done
+  [ -n "$name" ] || usage
+  set_profile "$name"
+  [ -d "$DIR" ] || die "no such profile: $PROFILE"
+
+  if [ -z "$yes" ]; then
+    [ -t 0 ] || die "refusing to delete without a terminal to confirm on; pass -y"
+    echo "This permanently deletes profile '$PROFILE', including its login or key and session history:"
+    echo "  $DIR"
+    if owns_launcher; then echo "  $LAUNCHER"; fi
+    read -r -p "Delete? [y/N] " reply || true
+    case "$reply" in y|Y|yes|YES) ;; *) echo "Cancelled."; exit 1;; esac
+  fi
+
+  if owns_launcher; then
+    rm -f -- "$LAUNCHER"
+  elif [ -e "$LAUNCHER" ]; then
+    warn "$LAUNCHER is not this profile's launcher, leaving it alone"
+  fi
+  # Shared entries are symlinks: rm removes the links, never ~/.claude itself.
+  rm -rf -- "$DIR"
+  echo "Deleted profile '$PROFILE'."
+}
+
+cmd_run() {
+  set_profile "$1"; shift
+  setup_profile
+  install_launcher
+
+  # Extra args prepended to every run. Empty by default; set it if your normal
+  # `claude` invocation carries flags you want profiles to inherit, e.g.
+  #   export CC_CLAUDE_ARGS="--allow-dangerously-skip-permissions"
+  if [ -n "${CC_CLAUDE_ARGS:-}" ]; then
+    # Deliberately unquoted: CC_CLAUDE_ARGS is a flag list, not one argument.
+    # shellcheck disable=SC2086
+    set -- $CC_CLAUDE_ARGS "$@"
+  fi
+
+  if [ -f "$ENDPOINT" ]; then
+    local arg
+    for arg in "$@"; do
+      case "$arg" in
+        --) break;;
+        --settings|--settings=*)
+          die "--settings can't be used with '$PROFILE': it would override the profile's custom endpoint";;
+      esac
+    done
+    # Another account's key must not reach this profile's base URL.
+    unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+    # A settings file, not exported variables: the shared settings.json may have
+    # its own `env` block, which would win over the process environment.
+    set -- --settings "$ENDPOINT" "$@"
+  fi
+
+  export CLAUDE_CONFIG_DIR="$DIR"
+  exec "${CC_CLAUDE_BIN:-claude}" "$@"
+}
+
+[ $# -ge 1 ] || usage
+case "$1" in
+  -*|"") usage;;
+  add) shift; cmd_add "$@";;
+  delete) shift; cmd_delete "$@";;
+  *) cmd_run "$@";;
+esac
