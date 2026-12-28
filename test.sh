@@ -11,7 +11,13 @@ mkdir -p "$TMP/bin"
 # Exported once so no call below can touch the real ~/.local/bin or profiles.
 export CC_PROFILE_BIN_DIR="$TMP/launchers"
 export CC_PROFILE_ROOT="$TMP/root"
-unset CC_CLAUDE_ARGS CC_CLAUDE_BIN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+# A fixture home, so results don't depend on this machine's ~/.claude.
+export HOME="$TMP/home"
+mkdir -p "$HOME/.claude"/{skills,agents,commands,plugins/cache,projects,sessions}
+printf '{}\n' > "$HOME/.claude/settings.json"
+: > "$HOME/.claude/history.jsonl"; : > "$HOME/.claude/.credentials.json"
+printf '{"mcpServers": {"m": {}}, "oauthAccount": {"id": "x"}}\n' > "$HOME/.claude.json"
+unset CC_PROFILE_SRC CC_CLAUDE_ARGS CC_CLAUDE_BIN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 cat > "$TMP/bin/claude" <<'STUB'
 #!/bin/sh
 echo "$CLAUDE_CONFIG_DIR"
@@ -30,7 +36,6 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 
 # shared entries are symlinks that resolve
 for n in skills agents commands plugins settings.json; do
-  [ -e "$HOME/.claude/$n" ] || continue   # skip what this machine doesn't have
   [ -L "$DIR/$n" ] || fail "$n is not a symlink"
   [ -e "$DIR/$n" ] || fail "$n symlink is broken"
 done
@@ -184,8 +189,8 @@ $CC_BIN delete x -y >/dev/null 2>&1
 
 # --- install.sh, piped as in the README, from a local file:// copy ---
 I="$TMP/install"; mkdir -p "$I"
-# Isolate HOME so the alias-writing install never touches real shell profiles.
-export HOME="$TMP/home"; mkdir -p "$HOME/.config/fish"
+# HOME is the fixture, so the alias-writing install never touches real shell profiles.
+mkdir -p "$HOME/.config/fish"
 printf 'alias aic=custom\n' > "$HOME/.bashrc"   # pre-existing alias: must be updated in place
 : > "$HOME/.zshrc"; : > "$HOME/.profile"; : > "$HOME/.config/fish/config.fish"
 inst() { CC_PROFILE_BIN_DIR="$I" CC_PROFILES_URL="$1" bash < install.sh; }

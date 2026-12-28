@@ -5,6 +5,8 @@
 #   cc-profile add work        -> create it first, optionally with a custom base URL + key
 #   cc-profile delete work     -> remove its folder and its cc_work executable
 set -euo pipefail
+# macOS ships bash 3.2, where expanding an empty array under `set -u` is an error:
+# write possibly-empty arrays as ${a[@]+"${a[@]}"}.
 
 SRC="${CC_PROFILE_SRC:-$HOME/.claude}"
 ROOT="${CC_PROFILE_ROOT:-$HOME/.claude-profiles}"
@@ -62,7 +64,7 @@ except Exception: pass' "$DIR/.cc-profile.json" 2>/dev/null)
 }
 is_private_item() {
   local item=$1 n
-  for n in "${PRIVATE_ITEMS[@]}"; do [ "$n" = "$item" ] && return 0; done
+  for n in ${PRIVATE_ITEMS[@]+"${PRIVATE_ITEMS[@]}"}; do [ "$n" = "$item" ] && return 0; done
   return 1
 }
 write_private_items() {
@@ -327,32 +329,32 @@ cmd_edit() {
   # Shared/private toggles.
   if [ ${#priv_flags[@]} -gt 0 ] || [ ${#shared_flags[@]} -gt 0 ]; then
     local item ok
-    for item in "${priv_flags[@]}" "${shared_flags[@]}"; do
+    for item in ${priv_flags[@]+"${priv_flags[@]}"} ${shared_flags[@]+"${shared_flags[@]}"}; do
       ok=""; for n in "${SHARED[@]}"; do [ "$n" = "$item" ] && ok=1; done
       [ -n "$ok" ] || die "unknown shared item '$item' (choices: ${SHARED[*]})"
     done
     load_private_items
     local -a new_priv=()
-    for n in "${PRIVATE_ITEMS[@]}"; do
-      for item in "${shared_flags[@]}"; do [ "$n" = "$item" ] && continue 2; done
+    for n in ${PRIVATE_ITEMS[@]+"${PRIVATE_ITEMS[@]}"}; do
+      for item in ${shared_flags[@]+"${shared_flags[@]}"}; do [ "$n" = "$item" ] && continue 2; done
       new_priv+=("$n")
     done
-    for item in "${priv_flags[@]}"; do
-      local dup=""; for n in "${new_priv[@]}"; do [ "$n" = "$item" ] && dup=1; done
+    for item in ${priv_flags[@]+"${priv_flags[@]}"}; do
+      local dup=""; for n in ${new_priv[@]+"${new_priv[@]}"}; do [ "$n" = "$item" ] && dup=1; done
       [ -z "$dup" ] && new_priv+=("$item")
     done
     # Apply link changes now; setup_profile enforces the list on later launches.
-    for item in "${priv_flags[@]}"; do
+    for item in ${priv_flags[@]+"${priv_flags[@]}"}; do
       if [ -L "$DIR/$item" ]; then
         rm -f -- "$DIR/$item"
         if [ -e "$SRC/$item" ] || [ -L "$SRC/$item" ]; then cp -R -- "$SRC/$item" "$DIR/$item"; fi
       fi
     done
-    for item in "${shared_flags[@]}"; do
+    for item in ${shared_flags[@]+"${shared_flags[@]}"}; do
       if [ -e "$DIR/$item" ] && [ ! -L "$DIR/$item" ]; then rm -rf -- "${DIR:?}/${item:?}"; fi
       if [ -e "$SRC/$item" ] || [ -L "$SRC/$item" ]; then ln -sfn "$SRC/$item" "$DIR/$item"; fi
     done
-    write_private_items "${new_priv[@]}"
+    write_private_items ${new_priv[@]+"${new_priv[@]}"}
     echo "Profile '$PROFILE' shared/private settings updated."
   fi
 
@@ -428,7 +430,7 @@ cmd_run() {
     # CC_CLAUDE_ARGS are not honoured (it is a flag list, not a shell string).
     local -a _extra=()
     read -r -a _extra <<< "${CC_CLAUDE_ARGS:-}"
-    set -- "${_extra[@]}" "$@"
+    set -- ${_extra[@]+"${_extra[@]}"} "$@"
   fi
 
   if [ -f "$ENDPOINT" ]; then
