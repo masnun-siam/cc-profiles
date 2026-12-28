@@ -18,9 +18,8 @@ usage() {
   local me="${0##*/}"
   cat >&2 <<USAGE
 usage: $me <profile> [claude args...]
-       $me add <profile> [--base-url URL (--token-stdin | --api-key-stdin)]
-           [--model MODEL] [--small-model MODEL]
-       $me edit <profile> [--base-url URL] [--token-stdin | --api-key-stdin]
+       $me add <profile> [--base-url URL --key-stdin] [--model MODEL] [--small-model MODEL]
+       $me edit <profile> [--base-url URL] [--key-stdin]
            [--model MODEL] [--small-model MODEL] [--rename NEW]
            [--private ITEM] [--shared ITEM]...
        $me delete <profile> [-y]
@@ -166,11 +165,11 @@ install_launcher() {
 
 # Writes a Claude settings file. The key arrives on stdin, never in argv.
 write_endpoint() {
-  local base_url=$1 key_var=$2 model=$3 small_model=$4
+  local base_url=$1 model=$2 small_model=$3
   python3 -I -c '
 import json, os, sys
-dst, url, key_var, model, small = sys.argv[1:]
-env = {"ANTHROPIC_BASE_URL": url, key_var: sys.stdin.read()}
+dst, url, model, small = sys.argv[1:]
+env = {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": sys.stdin.read()}
 if model:
     for k in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL"):
         env[k] = model
@@ -183,13 +182,13 @@ with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") a
     json.dump({"env": env}, f, indent=2)
     f.write("\n")
 os.replace(tmp, dst)
-' "$ENDPOINT" "$base_url" "$key_var" "$model" "$small_model"
+' "$ENDPOINT" "$base_url" "$model" "$small_model"
 }
 
 cmd_add() {
   [ $# -ge 1 ] || usage
   set_profile "$1"; shift
-  local base_url="" key_var="" key="" model="" small_model="" choice interactive=""
+  local base_url="" key="" model="" small_model="" choice kind="" key_stdin="" interactive=""
   if [ $# -eq 0 ] && [ -t 0 ]; then interactive=1; fi
 
   while [ $# -gt 0 ]; do
@@ -207,39 +206,35 @@ cmd_add() {
           --small-model) small_model=$2;;
         esac
         shift 2;;
-      --token-stdin|--api-key-stdin)
-        [ -z "$key_var" ] || die "use only one of --token-stdin and --api-key-stdin"
-        if [ "$1" = --token-stdin ]; then key_var=ANTHROPIC_AUTH_TOKEN; else key_var=ANTHROPIC_API_KEY; fi
-        shift;;
+      --key-stdin)
+        [ -z "$key_stdin" ] || die "duplicate --key-stdin"
+        key_stdin=1; shift;;
       *) warn "unknown option for add: $1"; usage;;
     esac
   done
 
   if [ -n "$interactive" ]; then
-    read -r -p "Base URL (blank for a normal Claude login): " base_url || die "input closed before base URL"
-    if [ -n "$base_url" ]; then
-      read -r -p "Auth type: 1) bearer token  2) API key [1]: " choice || die "input closed before auth type"
-      case "$choice" in
-        ""|1) key_var=ANTHROPIC_AUTH_TOKEN;;
-        2) key_var=ANTHROPIC_API_KEY;;
-        *) die "choose 1 or 2";;
-      esac
-    fi
-  elif [ -z "$base_url" ] && [ -n "$key_var$model$small_model" ]; then
+    read -r -p "Type: 1) Subscription (normal /login)  2) Custom endpoint [1]: " kind || die "input closed before type"
+    case "$kind" in
+      ""|1) ;;
+      2) key_stdin=1;;
+      *) die "choose 1 or 2";;
+    esac
+  elif [ -z "$base_url" ] && [ -n "$key_stdin$model$small_model" ]; then
     die "--base-url is required with the other options"
   fi
 
   if [ -n "$base_url" ]; then
     case "$base_url" in http://?*|https://?*) ;; *) die "base URL must start with http:// or https://";; esac
-    [ -n "$key_var" ] || die "--base-url needs --token-stdin or --api-key-stdin"
+    [ -n "$key_stdin" ] || die "--base-url needs --key-stdin"
     command -v python3 >/dev/null || die "python3 is required for custom endpoints"
     if [ -t 0 ]; then
-      read -r -s -p "Key/token (hidden): " key || die "input closed before key"; echo >&2
+      read -r -s -p "API key (hidden): " key || die "input closed before key"; echo >&2
     else
       IFS= read -r key || [ -n "$key" ] || die "no key on stdin"
     fi
     key=${key%$'\r'}
-    [ -n "$key" ] || die "key/token is empty"
+    [ -n "$key" ] || die "API key is empty"
     if [ -n "$interactive" ]; then
       read -r -p "Main model (blank for default): " model || die "input closed before model"
       read -r -p "Small/fast model (blank for default): " small_model || die "input closed before small model"
@@ -248,7 +243,7 @@ cmd_add() {
 
   setup_profile
   if [ -n "$base_url" ]; then
-    printf '%s' "$key" | write_endpoint "$base_url" "$key_var" "$model" "$small_model"
+    printf '%s' "$key" | write_endpoint "$base_url" "$model" "$small_model"
   fi
   install_launcher
 
@@ -256,29 +251,26 @@ cmd_add() {
   if owns_launcher; then echo "Run it with: cc_$PROFILE"; else echo "Run it with: ${0##*/} $PROFILE"; fi
   if [ -f "$ENDPOINT" ]; then
     [ -n "$base_url" ] || echo "Its existing custom endpoint is unchanged."
-    # Claude Code defaults that prompt to "No", which leads to a login screen.
-    if [ "$key_var" = ANTHROPIC_API_KEY ]; then
-      echo "On first launch, answer Yes when Claude Code asks whether to use the API key."
-    fi
+    echo "On first launch, answer Yes when Claude Code asks whether to use the API key."
   else
     echo "Then run /login inside it."
   fi
 }
 
-# Reads $ENDPOINT into CUR_BASE_URL CUR_KEY_VAR CUR_KEY CUR_MODEL CUR_SMALL.
+# Reads $ENDPOINT into CUR_BASE_URL CUR_KEY CUR_MODEL CUR_SMALL.
+# Legacy token-only files read as keyless: edit must supply --key-stdin.
 read_endpoint() {
-  CUR_BASE_URL=""; CUR_KEY_VAR=""; CUR_KEY=""; CUR_MODEL=""; CUR_SMALL=""
+  CUR_BASE_URL=""; CUR_KEY=""; CUR_MODEL=""; CUR_SMALL=""
   [ -f "$ENDPOINT" ] || return 0
   command -v python3 >/dev/null || die "python3 is required to edit an endpoint"
   local IFS=$'\x1f' line
   line=$(python3 -I -c '
 import json, sys
 e = json.load(open(sys.argv[1])).get("env", {})
-kv = "ANTHROPIC_AUTH_TOKEN" if "ANTHROPIC_AUTH_TOKEN" in e else ("ANTHROPIC_API_KEY" if "ANTHROPIC_API_KEY" in e else "")
-print("\x1f".join([e.get("ANTHROPIC_BASE_URL", ""), kv, e.get(kv, "") if kv else "",
+print("\x1f".join([e.get("ANTHROPIC_BASE_URL", ""), e.get("ANTHROPIC_API_KEY", ""),
                   e.get("ANTHROPIC_MODEL", ""), e.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")]))
 ' "$ENDPOINT") || die "could not read $ENDPOINT"
-  IFS=$'\x1f' read -r CUR_BASE_URL CUR_KEY_VAR CUR_KEY CUR_MODEL CUR_SMALL <<< "$line"
+  IFS=$'\x1f' read -r CUR_BASE_URL CUR_KEY CUR_MODEL CUR_SMALL <<< "$line"
 }
 
 cmd_edit() {
@@ -287,7 +279,7 @@ cmd_edit() {
   [ -d "$DIR" ] || die "no such profile: $PROFILE"
   [ $# -gt 0 ] || usage
 
-  local base_url="" key_var="" model="" small_model="" rename="" any_endpoint=""
+  local base_url="" key_stdin="" model="" small_model="" rename="" any_endpoint=""
   local -a priv_flags=() shared_flags=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -299,10 +291,9 @@ cmd_edit() {
           --small-model) [ -z "$small_model" ] || die "duplicate --small-model"; small_model=$2;;
         esac
         any_endpoint=1; shift 2;;
-      --token-stdin|--api-key-stdin)
-        [ -z "$key_var" ] || die "use only one of --token-stdin and --api-key-stdin"
-        if [ "$1" = --token-stdin ]; then key_var=ANTHROPIC_AUTH_TOKEN; else key_var=ANTHROPIC_API_KEY; fi
-        any_endpoint=1; shift;;
+      --key-stdin)
+        [ -z "$key_stdin" ] || die "duplicate --key-stdin"
+        key_stdin=1; any_endpoint=1; shift;;
       --rename)
         [ $# -ge 2 ] && [ -n "$2" ] || die "--rename needs a value"
         [ -z "$rename" ] || die "duplicate --rename"
@@ -371,20 +362,20 @@ cmd_edit() {
     [ -n "$base_url" ] || die "--base-url is required (no endpoint on this profile yet)"
     case "$base_url" in http://?*|https://?*) ;; *) die "base URL must start with http:// or https://";; esac
     local key=""
-    if [ -n "$key_var" ]; then
+    if [ -n "$key_stdin" ]; then
       command -v python3 >/dev/null || die "python3 is required for custom endpoints"
       if [ -t 0 ]; then
-        read -r -s -p "Key/token (hidden): " key || die "input closed before key"; echo >&2
+        read -r -s -p "API key (hidden): " key || die "input closed before key"; echo >&2
       else
         IFS= read -r key || [ -n "$key" ] || die "no key on stdin"
       fi
       key=${key%$'\r'}
-      [ -n "$key" ] || die "key/token is empty"
+      [ -n "$key" ] || die "API key is empty"
     else
-      [ -n "$CUR_KEY" ] || die "--base-url needs --token-stdin or --api-key-stdin"
-      key_var=$CUR_KEY_VAR; key=$CUR_KEY
+      [ -n "$CUR_KEY" ] || die "no API key stored for this profile; pass --key-stdin"
+      key=$CUR_KEY
     fi
-    printf '%s' "$key" | write_endpoint "$base_url" "$key_var" "$model" "$small_model"
+    printf '%s' "$key" | write_endpoint "$base_url" "$model" "$small_model"
     echo "Profile '$PROFILE' endpoint updated: $base_url"
   fi
 }
@@ -447,6 +438,7 @@ cmd_run() {
       esac
     done
     # Another account's key must not reach this profile's base URL.
+    # Unset both: a stray inherited credential must not reach the endpoint.
     unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
     # A settings file, not exported variables: the shared settings.json may have
     # its own `env` block, which would win over the process environment.

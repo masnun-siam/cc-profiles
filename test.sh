@@ -83,7 +83,7 @@ arg:two words" ] || fail "launcher output: $out"
 
 # --- custom endpoint ---
 KEY='s3"cr\et '"'"'$x'
-out=$(printf '%s\n' "$KEY" | $CC_BIN add gw --base-url https://gw.example/v1 --token-stdin \
+out=$(printf '%s\n' "$KEY" | $CC_BIN add gw --base-url https://gw.example/v1 --key-stdin \
   --model big --small-model tiny 2>&1)
 case "$out" in *s3*) fail "key printed by add";; esac
 E="$TMP/root/gw/endpoint.json"
@@ -92,7 +92,7 @@ import json, os, stat, sys
 assert stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == 0o600
 assert json.load(open(sys.argv[1])) == {"env": {
     "ANTHROPIC_BASE_URL": "https://gw.example/v1",
-    "ANTHROPIC_AUTH_TOKEN": os.environ["KEY"],
+    "ANTHROPIC_API_KEY": os.environ["KEY"],
     "ANTHROPIC_MODEL": "big",
     "ANTHROPIC_DEFAULT_OPUS_MODEL": "big",
     "ANTHROPIC_DEFAULT_SONNET_MODEL": "big",
@@ -107,20 +107,29 @@ arg:hi" ] || fail "endpoint run: $out"
 if cc_gw --settings x >/dev/null 2>&1; then fail "--settings allowed on an endpoint profile"; fi
 
 # re-adding rotates the key; re-adding without a URL keeps the endpoint
-printf 'new' | $CC_BIN add gw --base-url https://gw.example --api-key-stdin >/dev/null
+printf 'new' | $CC_BIN add gw --base-url https://gw.example --key-stdin >/dev/null
 grep -q '"ANTHROPIC_API_KEY": "new"' "$E" || fail "key not rotated"
-grep -q AUTH_TOKEN "$E" && fail "old token kept"
+grep -q AUTH_TOKEN "$E" && fail "token var present"
 $CC_BIN add gw </dev/null >/dev/null
 grep -q '"new"' "$E" || fail "endpoint lost on plain re-add"
+
+# a second custom profile is independent of the first
+printf 'other' | $CC_BIN add other-gw --base-url https://other.example --key-stdin --model om >/dev/null
+grep -q '"ANTHROPIC_API_KEY": "other"' "$TMP/root/other-gw/endpoint.json" || fail "second custom profile missing its key"
+grep -q '"ANTHROPIC_API_KEY": "new"' "$E" || fail "second add overwrote first profile's key"
+printf 'other2' | $CC_BIN edit other-gw --key-stdin >/dev/null
+grep -q '"other2"' "$TMP/root/other-gw/endpoint.json" || fail "edit of second profile did not rotate its key"
+grep -q '"ANTHROPIC_API_KEY": "new"' "$E" || fail "edit of second profile touched the first"
+$CC_BIN delete other-gw -y >/dev/null
 
 # bad add usage creates nothing
 bad() { if printf 'k' | $CC_BIN add bad "$@" >/dev/null 2>&1; then fail "add accepted: $*"; fi; }
 bad --base-url https://x
-bad --base-url ftp://x --token-stdin
-bad --token-stdin
+bad --base-url ftp://x --key-stdin
+bad --key-stdin
 bad --model m
-bad --base-url https://x --token-stdin --api-key-stdin
-if $CC_BIN add bad --base-url https://x --token-stdin </dev/null >/dev/null 2>&1; then fail "empty key accepted"; fi
+bad --base-url https://x --key-stdin --key-stdin
+if $CC_BIN add bad --base-url https://x --key-stdin </dev/null >/dev/null 2>&1; then fail "empty key accepted"; fi
 [ -e "$TMP/root/bad" ] && fail "failed add left a profile behind"
 
 # --- delete ---
@@ -180,7 +189,7 @@ arg:extra
 arg:hi" ] || fail "CC_CLAUDE_ARGS not split: $out"
 
 # --- endpoint: --settings= form is also rejected ---
-printf 'k' | $CC_BIN add gw2 --base-url https://gw.example --token-stdin >/dev/null
+printf 'k' | $CC_BIN add gw2 --base-url https://gw.example --key-stdin >/dev/null
 if cc_gw2 --settings=x >/dev/null 2>&1; then fail "--settings= allowed on an endpoint profile"; fi
 $CC_BIN delete gw2 -y >/dev/null
 
@@ -194,7 +203,7 @@ $CC_BIN delete -y t1 >/dev/null
 [ -e "$DIR" ] && fail "delete -y <name> did not remove profile"
 
 # --- add: duplicate value flags are rejected ---
-if printf 'k' | $CC_BIN add dup --base-url https://x --base-url https://y --token-stdin >/dev/null 2>&1; then fail "duplicate --base-url accepted"; fi
+if printf 'k' | $CC_BIN add dup --base-url https://x --base-url https://y --key-stdin >/dev/null 2>&1; then fail "duplicate --base-url accepted"; fi
 [ -e "$TMP/root/dup" ] && fail "duplicate-flag add left a profile behind"
 
 # --- symlink guard: a symlinked profile dir is refused, target untouched ---
@@ -213,20 +222,20 @@ PATH="$TMP/bin:$TMP/launchers:$TMP/nopybin" CC_PROFILE_SRC="$TMP/src" $CC_BIN no
 [ "$(cat "$TMP/root/nopy/.claude.json")" = '{}' ] || fail "no-python3 fallback did not create empty .claude.json"
 
 # --- edit: endpoint merge, rotation, guards ---
-printf 'k1' | $CC_BIN add e1 --base-url https://gw.example --token-stdin --model m1 --small-model s1 >/dev/null
+printf 'k1' | $CC_BIN add e1 --base-url https://gw.example --key-stdin --model m1 --small-model s1 >/dev/null
 E1="$TMP/root/e1/endpoint.json"
 printf 'k2' | $CC_BIN edit e1 --model m2 >/dev/null
 grep -q '"ANTHROPIC_MODEL": "m2"' "$E1" || fail "edit --model did not update"
-grep -q '"ANTHROPIC_AUTH_TOKEN": "k1"' "$E1" || fail "edit --model dropped the key"
+grep -q '"ANTHROPIC_API_KEY": "k1"' "$E1" || fail "edit --model dropped the key"
 grep -q '"ANTHROPIC_DEFAULT_HAIKU_MODEL": "s1"' "$E1" || fail "edit --model dropped small model"
-printf 'k3' | $CC_BIN edit e1 --api-key-stdin >/dev/null
+printf 'k3' | $CC_BIN edit e1 --key-stdin >/dev/null
 grep -q '"ANTHROPIC_API_KEY": "k3"' "$E1" || fail "edit did not rotate to API key"
 grep -q AUTH_TOKEN "$E1" && fail "edit kept old token var"
 before=$(cat "$E1")
 if $CC_BIN edit e1 >/dev/null 2>&1; then fail "bare edit accepted"; fi
 if $CC_BIN edit missing --model x >/dev/null 2>&1; then fail "edit of unknown profile accepted"; fi
-if printf 'k' | $CC_BIN edit e1 --base-url ftp://x --token-stdin >/dev/null 2>&1; then fail "edit accepted bad base URL"; fi
-if printf 'k' | $CC_BIN edit e1 --base-url https://x --base-url https://y --token-stdin >/dev/null 2>&1; then fail "edit accepted duplicate --base-url"; fi
+if printf 'k' | $CC_BIN edit e1 --base-url ftp://x --key-stdin >/dev/null 2>&1; then fail "edit accepted bad base URL"; fi
+if printf 'k' | $CC_BIN edit e1 --base-url https://x --base-url https://y --key-stdin >/dev/null 2>&1; then fail "edit accepted duplicate --base-url"; fi
 if $CC_BIN edit t1 --model x >/dev/null 2>&1; then fail "edit --model on non-endpoint profile accepted"; fi
 [ "$(cat "$E1")" = "$before" ] || fail "failed edit changed endpoint.json"
 

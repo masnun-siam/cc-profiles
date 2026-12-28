@@ -96,21 +96,24 @@ An existing file with that name that isn't the profile's own launcher is left al
 ### Custom base URL and key
 
 ```bash
-cc-profile add gateway     # asks for base URL, token or API key, and optional models
+cc-profile add gateway     # first asks: subscription or custom endpoint?
 ```
 
-Leave the base URL blank for a normal profile that uses `/login`. For scripts, pass
-flags and send the key on stdin, which keeps it out of `ps` and your shell history:
+Choose **Subscription** for a normal profile that uses `/login`, or **Custom endpoint**
+to enter a base URL, API key, and optional models. Every profile has its own
+`endpoint.json`, so you can add as many custom profiles as you like — each with its own
+URL and key. For scripts, pass flags and send the key on stdin, which keeps it out of
+`ps` and your shell history:
 
 ```bash
-printf '%s' "$MY_TOKEN" | cc-profile add gateway \
-  --base-url https://gateway.example.com --token-stdin \
+printf '%s' "$MY_KEY" | cc-profile add gateway \
+  --base-url https://gateway.example.com --key-stdin \
   --model my-model --small-model my-small-model
 ```
 
-Use `--token-stdin` for a bearer token (`ANTHROPIC_AUTH_TOKEN`) or `--api-key-stdin` for
-an API key (`ANTHROPIC_API_KEY`). `--model` also covers the `opus` and `sonnet` aliases;
-`--small-model` covers `haiku`. Run `add` again to replace the endpoint or rotate the key.
+The key is stored as `ANTHROPIC_API_KEY`. `--model` also covers the `opus` and `sonnet`
+aliases; `--small-model` covers `haiku`. Run `add` again to replace the endpoint or
+rotate the key.
 
 With an API key, Claude Code asks on first launch whether to use it. Choose **Yes**; the
 default is No, which sends you to the login screen.
@@ -121,7 +124,7 @@ default is No, which sends you to the login screen.
 Omitted fields keep their current values:
 
 ```bash
-printf '%s' "$NEW_TOKEN" | cc-profile edit gateway --token-stdin   # rotate the key
+printf '%s' "$NEW_KEY" | cc-profile edit gateway --key-stdin   # rotate the key
 cc-profile edit gateway --model my-model --small-model my-small   # change models
 cc-profile edit gateway --rename gw                               # rename + launcher
 cc-profile edit work --private settings.json                      # give this profile its own copy
