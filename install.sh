@@ -31,6 +31,42 @@ main() {
   mv -f "$tmp" "$dest"
   echo "Installed $dest"
 
+  # Alias `aic` -> `cc-profile` in every shell profile already in use, so
+  # `aic` works everywhere. Re-running updates an existing aic alias in place
+  # instead of appending a second one.
+  set_alias() {
+    local file="$1" pattern="$2" line="$3"
+    grep -Fxq "$line" "$file" 2>/dev/null && return 0
+    if grep -Eq "$pattern" "$file" 2>/dev/null; then
+      sed -Ei.bak "s|$pattern|$line|" "$file" && rm -f "$file.bak"
+      echo "Updated cc alias in $file"
+    else
+      printf '\n%s\n' "$line" >> "$file"
+      echo "Added '$line' to $file"
+    fi
+  }
+  local rc_files=()
+  [ -f "$HOME/.zshrc" ] && rc_files+=("$HOME/.zshrc")
+  [ -f "$HOME/.bashrc" ] && rc_files+=("$HOME/.bashrc")
+  [ -f "$HOME/.bash_profile" ] && rc_files+=("$HOME/.bash_profile")
+  [ -f "$HOME/.profile" ] && rc_files+=("$HOME/.profile")
+  if [ ${#rc_files[@]} -eq 0 ]; then
+    case "${SHELL##*/}" in
+      zsh) rc_files=("$HOME/.zshrc");;
+      bash) if [ "$(uname -s)" = Darwin ]; then rc_files=("$HOME/.bash_profile"); else rc_files=("$HOME/.bashrc"); fi;;
+      *) rc_files=("$HOME/.profile");;
+    esac
+  fi
+  local f
+  for f in "${rc_files[@]}"; do
+    touch "$f"
+    set_alias "$f" '^[[:space:]]*alias[[:space:]]+aic=.*$' "alias aic='cc-profile'"
+  done
+  if [ -f "$HOME/.config/fish/config.fish" ]; then
+    touch "$HOME/.config/fish/config.fish"
+    set_alias "$HOME/.config/fish/config.fish" '^[[:space:]]*alias[[:space:]]+aic([[:space:]]|$).*$' "alias aic cc-profile"
+  fi
+
   case ":$PATH:" in
     *":$bin_dir:"*)
       found=$(command -v cc-profile || true)
@@ -52,7 +88,7 @@ main() {
       fi;;
   esac
   command -v claude >/dev/null || echo "Claude Code isn't on your PATH: https://code.claude.com/docs/en/setup"
-  echo "Get started: cc-profile add work"
+  echo "Get started: aic add work"
 }
 
 main

@@ -63,7 +63,7 @@ Optionally shorten it. Do **not** name it `cc` on `$PATH` — that's the C compi
 An interactive shell alias is safe, since aliases don't affect scripts or `make`:
 
 ```bash
-echo "alias cc='cc-profile'" >> ~/.zshrc   # or ~/.bashrc
+echo "alias aic='cc-profile'" >> ~/.zshrc   # or ~/.bashrc
 ```
 
 ## Use
