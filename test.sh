@@ -172,4 +172,44 @@ cmp -s bin/cc-profile "$I/cc-profile" || fail "re-install did not update the bin
 [ "$(grep -cF "alias aic='cc-profile'" "$HOME/.zshrc")" = 1 ] || fail "cc alias duplicated on re-install"
 [ "$(grep -cF "alias aic='cc-profile'" "$HOME/.bashrc")" = 1 ] || fail "cc alias duplicated on re-install in .bashrc"
 
+# --- CC_CLAUDE_ARGS: split on whitespace, no glob expansion ---
+out=$(CC_CLAUDE_ARGS='--flag extra' $CC_BIN t1 hi)
+[ "$out" = "$DIR
+arg:--flag
+arg:extra
+arg:hi" ] || fail "CC_CLAUDE_ARGS not split: $out"
+
+# --- endpoint: --settings= form is also rejected ---
+printf 'k' | $CC_BIN add gw2 --base-url https://gw.example --token-stdin >/dev/null
+if cc_gw2 --settings=x >/dev/null 2>&1; then fail "--settings= allowed on an endpoint profile"; fi
+$CC_BIN delete gw2 -y >/dev/null
+
+# --- launcher: stale content is rewritten, foreign files untouched ---
+printf '#!/usr/bin/env bash\n# cc-profiles launcher for %s\nstale\n' "$TMP/root/t1" > "$L/cc_t1"
+$CC_BIN t1 >/dev/null
+grep -q 'exec' "$L/cc_t1" || fail "stale launcher not rewritten"
+
+# --- delete: -y before the name works ---
+$CC_BIN delete -y t1 >/dev/null
+[ -e "$DIR" ] && fail "delete -y <name> did not remove profile"
+
+# --- add: duplicate value flags are rejected ---
+if printf 'k' | $CC_BIN add dup --base-url https://x --base-url https://y --token-stdin >/dev/null 2>&1; then fail "duplicate --base-url accepted"; fi
+[ -e "$TMP/root/dup" ] && fail "duplicate-flag add left a profile behind"
+
+# --- symlink guard: a symlinked profile dir is refused, target untouched ---
+mkdir -p "$TMP/victim"; echo keep > "$TMP/victim/keep"
+ln -s "$TMP/victim" "$TMP/root/linked"
+if $CC_BIN linked </dev/null >/dev/null 2>&1; then fail "used a symlinked profile dir"; fi
+if $CC_BIN delete linked -y >/dev/null 2>&1; then fail "deleted through a symlinked profile dir"; fi
+[ "$(cat "$TMP/victim/keep")" = keep ] || fail "symlink guard damaged the target"
+rm "$TMP/root/linked"
+
+# --- python3 missing: profile still seeds an empty .claude.json ---
+mkdir -p "$TMP/nopybin"
+for f in /usr/bin/* /bin/*; do case "${f##*/}" in python*|*) [ -e "$TMP/nopybin/${f##*/}" ] || ln -s "$f" "$TMP/nopybin/${f##*/}" 2>/dev/null || true;; esac; done
+rm -f "$TMP/nopybin"/python*
+PATH="$TMP/bin:$TMP/launchers:$TMP/nopybin" CC_PROFILE_SRC="$TMP/src" $CC_BIN nopy >/dev/null 2>&1 || true
+[ "$(cat "$TMP/root/nopy/.claude.json")" = '{}' ] || fail "no-python3 fallback did not create empty .claude.json"
+
 echo "ok"
