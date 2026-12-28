@@ -20,6 +20,9 @@ usage() {
 usage: $me <profile> [claude args...]
        $me add <profile> [--base-url URL (--token-stdin | --api-key-stdin)]
            [--model MODEL] [--small-model MODEL]
+       $me edit <profile> [--base-url URL] [--token-stdin | --api-key-stdin]
+           [--model MODEL] [--small-model MODEL] [--rename NEW]
+           [--private ITEM] [--shared ITEM]...
        $me delete <profile> [-y]
 USAGE
   exit 2
@@ -33,7 +36,7 @@ set_profile() {
   case "$1" in
     ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*)
       die "invalid profile name '$1' (use letters, digits, '.', '_', '-'; start with a letter or digit)";;
-    add|delete) die "'$1' is a command, not a profile name";;
+    add|delete|edit) die "'$1' is a command, not a profile name";;
   esac
   PROFILE=$1
   # Absolute, so launchers work from any directory.
@@ -46,15 +49,46 @@ set_profile() {
   LAUNCHER="$BIN_DIR/cc_$PROFILE"
 }
 
+# Per-profile private overrides, persisted in $DIR/.cc-profile.json.
+# Loads into PRIVATE_ITEMS (empty when unset or python3 is missing).
+load_private_items() {
+  PRIVATE_ITEMS=()
+  [ -f "$DIR/.cc-profile.json" ] || return 0
+  command -v python3 >/dev/null || return 0
+  local line
+  while IFS= read -r line; do [ -n "$line" ] && PRIVATE_ITEMS+=("$line"); done \
+    < <(python3 -I -c 'import json,sys
+try: print("\n".join(json.load(open(sys.argv[1])).get("private", [])))
+except Exception: pass' "$DIR/.cc-profile.json" 2>/dev/null)
+}
+is_private_item() {
+  local item=$1 n
+  for n in "${PRIVATE_ITEMS[@]}"; do [ "$n" = "$item" ] && return 0; done
+  return 1
+}
+write_private_items() {
+  python3 -I -c '
+import json, os, sys
+dst, items = sys.argv[1], sys.argv[2:]
+tmp = dst + ".tmp"
+if os.path.exists(tmp): os.remove(tmp)
+with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+    json.dump({"private": items}, f, indent=2); f.write("\n")
+os.replace(tmp, dst)
+' "$DIR/.cc-profile.json" "$@"
+}
+
 setup_profile() {
   # Callers have already run set_profile; re-running it here re-canonicalized
   # ROOT and re-checked the symlink guard on every launch.
   mkdir -p "$ROOT"
   [ ! -L "$DIR" ] || die "profile path '$DIR' is a symlink, refusing to use it"
   mkdir -p "$DIR"
+  load_private_items
 
   local name
   for name in "${SHARED[@]}"; do
+    is_private_item "$name" && continue
     { [ -e "$SRC/$name" ] || [ -L "$SRC/$name" ]; } || continue
     # Never link into a real directory the profile already built on its own —
     # `ln -sfn` would nest the link inside it instead of replacing it.
@@ -231,6 +265,130 @@ cmd_add() {
   fi
 }
 
+# Reads $ENDPOINT into CUR_BASE_URL CUR_KEY_VAR CUR_KEY CUR_MODEL CUR_SMALL.
+read_endpoint() {
+  CUR_BASE_URL=""; CUR_KEY_VAR=""; CUR_KEY=""; CUR_MODEL=""; CUR_SMALL=""
+  [ -f "$ENDPOINT" ] || return 0
+  command -v python3 >/dev/null || die "python3 is required to edit an endpoint"
+  local IFS=$'\x1f' line
+  line=$(python3 -I -c '
+import json, sys
+e = json.load(open(sys.argv[1])).get("env", {})
+kv = "ANTHROPIC_AUTH_TOKEN" if "ANTHROPIC_AUTH_TOKEN" in e else ("ANTHROPIC_API_KEY" if "ANTHROPIC_API_KEY" in e else "")
+print("\x1f".join([e.get("ANTHROPIC_BASE_URL", ""), kv, e.get(kv, "") if kv else "",
+                  e.get("ANTHROPIC_MODEL", ""), e.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")]))
+' "$ENDPOINT") || die "could not read $ENDPOINT"
+  IFS=$'\x1f' read -r CUR_BASE_URL CUR_KEY_VAR CUR_KEY CUR_MODEL CUR_SMALL <<< "$line"
+}
+
+cmd_edit() {
+  [ $# -ge 1 ] || usage
+  set_profile "$1"; shift
+  [ -d "$DIR" ] || die "no such profile: $PROFILE"
+  [ $# -gt 0 ] || usage
+
+  local base_url="" key_var="" model="" small_model="" rename="" any_endpoint=""
+  local -a priv_flags=() shared_flags=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --base-url|--model|--small-model)
+        [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"
+        case "$1" in
+          --base-url) [ -z "$base_url" ] || die "duplicate --base-url"; base_url=$2;;
+          --model) [ -z "$model" ] || die "duplicate --model"; model=$2;;
+          --small-model) [ -z "$small_model" ] || die "duplicate --small-model"; small_model=$2;;
+        esac
+        any_endpoint=1; shift 2;;
+      --token-stdin|--api-key-stdin)
+        [ -z "$key_var" ] || die "use only one of --token-stdin and --api-key-stdin"
+        if [ "$1" = --token-stdin ]; then key_var=ANTHROPIC_AUTH_TOKEN; else key_var=ANTHROPIC_API_KEY; fi
+        any_endpoint=1; shift;;
+      --rename)
+        [ $# -ge 2 ] && [ -n "$2" ] || die "--rename needs a value"
+        [ -z "$rename" ] || die "duplicate --rename"
+        rename=$2; shift 2;;
+      --private|--shared)
+        [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"
+        case "$1" in --private) priv_flags+=("$2");; --shared) shared_flags+=("$2");; esac
+        shift 2;;
+      *) warn "unknown option for edit: $1"; usage;;
+    esac
+  done
+
+  # Rename first: endpoint/toggle edits then apply to the new location.
+  if [ -n "$rename" ]; then
+    local old_dir=$DIR old_launcher=$LAUNCHER old_profile=$PROFILE
+    [ "$rename" != "$old_profile" ] || die "profile is already named '$rename'"
+    set_profile "$rename"
+    [ ! -e "$DIR" ] && [ ! -L "$DIR" ] || die "profile '$rename' already exists"
+    mv -- "$old_dir" "$DIR"
+    # Only ever remove a launcher we wrote for the old name.
+    if [ -f "$old_launcher" ] && grep -Fxq -- "# cc-profiles launcher for $old_dir" "$old_launcher"; then
+      rm -f -- "$old_launcher"
+    fi
+    install_launcher
+    echo "Renamed profile '$old_profile' to '$PROFILE'."
+  fi
+
+  # Shared/private toggles.
+  if [ ${#priv_flags[@]} -gt 0 ] || [ ${#shared_flags[@]} -gt 0 ]; then
+    local item ok
+    for item in "${priv_flags[@]}" "${shared_flags[@]}"; do
+      ok=""; for n in "${SHARED[@]}"; do [ "$n" = "$item" ] && ok=1; done
+      [ -n "$ok" ] || die "unknown shared item '$item' (choices: ${SHARED[*]})"
+    done
+    load_private_items
+    local -a new_priv=()
+    for n in "${PRIVATE_ITEMS[@]}"; do
+      for item in "${shared_flags[@]}"; do [ "$n" = "$item" ] && continue 2; done
+      new_priv+=("$n")
+    done
+    for item in "${priv_flags[@]}"; do
+      local dup=""; for n in "${new_priv[@]}"; do [ "$n" = "$item" ] && dup=1; done
+      [ -z "$dup" ] && new_priv+=("$item")
+    done
+    # Apply link changes now; setup_profile enforces the list on later launches.
+    for item in "${priv_flags[@]}"; do
+      if [ -L "$DIR/$item" ]; then
+        rm -f -- "$DIR/$item"
+        if [ -e "$SRC/$item" ] || [ -L "$SRC/$item" ]; then cp -R -- "$SRC/$item" "$DIR/$item"; fi
+      fi
+    done
+    for item in "${shared_flags[@]}"; do
+      if [ -e "$DIR/$item" ] && [ ! -L "$DIR/$item" ]; then rm -rf -- "$DIR/$item"; fi
+      if [ -e "$SRC/$item" ] || [ -L "$SRC/$item" ]; then ln -sfn "$SRC/$item" "$DIR/$item"; fi
+    done
+    write_private_items "${new_priv[@]}"
+    echo "Profile '$PROFILE' shared/private settings updated."
+  fi
+
+  # Endpoint merge: flags override, everything else keeps its current value.
+  if [ -n "$any_endpoint" ]; then
+    read_endpoint
+    base_url=${base_url:-$CUR_BASE_URL}
+    model=${model:-$CUR_MODEL}
+    small_model=${small_model:-$CUR_SMALL}
+    [ -n "$base_url" ] || die "--base-url is required (no endpoint on this profile yet)"
+    case "$base_url" in http://?*|https://?*) ;; *) die "base URL must start with http:// or https://";; esac
+    local key=""
+    if [ -n "$key_var" ]; then
+      command -v python3 >/dev/null || die "python3 is required for custom endpoints"
+      if [ -t 0 ]; then
+        read -r -s -p "Key/token (hidden): " key || die "input closed before key"; echo >&2
+      else
+        IFS= read -r key || [ -n "$key" ] || die "no key on stdin"
+      fi
+      key=${key%$'\r'}
+      [ -n "$key" ] || die "key/token is empty"
+    else
+      [ -n "$CUR_KEY" ] || die "--base-url needs --token-stdin or --api-key-stdin"
+      key_var=$CUR_KEY_VAR; key=$CUR_KEY
+    fi
+    printf '%s' "$key" | write_endpoint "$base_url" "$key_var" "$model" "$small_model"
+    echo "Profile '$PROFILE' endpoint updated: $base_url"
+  fi
+}
+
 cmd_delete() {
   local yes="" name="" arg reply=""
   for arg in "$@"; do
@@ -303,6 +461,7 @@ cmd_run() {
 case "$1" in
   -*|"") usage;;
   add) shift; cmd_add "$@";;
+  edit) shift; cmd_edit "$@";;
   delete) shift; cmd_delete "$@";;
   *) cmd_run "$@";;
 esac

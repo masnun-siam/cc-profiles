@@ -21,6 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/masnun-siam/cc-profiles/main/instal
 | `cc-profile <name> [claude args]` | open a profile, creating it if needed |
 | `cc_<name> [claude args]` | the same, as its own command |
 | `cc-profile add <name>` | create a profile, optionally with a custom URL and key |
+| `cc-profile edit <name>` | change a profile's endpoint, rename it, or toggle shared items |
 | `cc-profile delete <name>` | delete a profile and its command |
 
 ## How it works
@@ -114,6 +115,23 @@ an API key (`ANTHROPIC_API_KEY`). `--model` also covers the `opus` and `sonnet` 
 With an API key, Claude Code asks on first launch whether to use it. Choose **Yes**; the
 default is No, which sends you to the login screen.
 
+### Edit a profile
+
+`edit` changes an existing profile in place — login and session state are kept.
+Omitted fields keep their current values:
+
+```bash
+printf '%s' "$NEW_TOKEN" | cc-profile edit gateway --token-stdin   # rotate the key
+cc-profile edit gateway --model my-model --small-model my-small   # change models
+cc-profile edit gateway --rename gw                               # rename + launcher
+cc-profile edit work --private settings.json                      # give this profile its own copy
+cc-profile edit work --shared settings.json                       # share it again
+```
+
+`--private` replaces the symlink with a real copy of the shared item, recorded
+in `.cc-profile.json`; `--shared` re-links it. Any of the three kinds of edit
+can be combined in one call.
+
 The key is stored **in plain text** in `~/.claude-profiles/<name>/endpoint.json`,
 readable only by you (mode 600). These profiles don't accept `--settings`, because it
 would override that file.
@@ -148,7 +166,7 @@ and every profile has it, at the same version, with the same data.
 **Separate** — each profile gets its own:
 
 ```
-credentials  endpoint.json  .claude.json  projects  sessions
+credentials  endpoint.json  .claude.json  .cc-profile.json  projects  sessions
 history.jsonl  todos  shell-snapshots
 ```
 
