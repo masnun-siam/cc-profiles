@@ -11,7 +11,13 @@ mkdir -p "$TMP/bin"
 # Exported once so no call below can touch the real ~/.local/bin or profiles.
 export CC_PROFILE_BIN_DIR="$TMP/launchers"
 export CC_PROFILE_ROOT="$TMP/root"
-unset CC_CLAUDE_ARGS CC_CLAUDE_BIN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+# A fixture home, so results don't depend on this machine's ~/.claude.
+export HOME="$TMP/home"
+mkdir -p "$HOME/.claude"/{skills,agents,commands,plugins/cache,projects,sessions}
+printf '{}\n' > "$HOME/.claude/settings.json"
+: > "$HOME/.claude/history.jsonl"; : > "$HOME/.claude/.credentials.json"
+printf '{"mcpServers": {"m": {}}, "oauthAccount": {"id": "x"}}\n' > "$HOME/.claude.json"
+unset CC_PROFILE_SRC CC_CLAUDE_ARGS CC_CLAUDE_BIN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 cat > "$TMP/bin/claude" <<'STUB'
 #!/bin/sh
 echo "$CLAUDE_CONFIG_DIR"
@@ -30,7 +36,6 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 
 # shared entries are symlinks that resolve
 for n in skills agents commands plugins settings.json; do
-  [ -e "$HOME/.claude/$n" ] || continue   # skip what this machine doesn't have
   [ -L "$DIR/$n" ] || fail "$n is not a symlink"
   [ -e "$DIR/$n" ] || fail "$n symlink is broken"
 done
@@ -122,6 +127,39 @@ grep -q '"other2"' "$TMP/root/other-gw/endpoint.json" || fail "edit of second pr
 grep -q '"ANTHROPIC_API_KEY": "new"' "$E" || fail "edit of second profile touched the first"
 $CC_BIN delete other-gw -y >/dev/null
 
+# interactive add: choosing "custom endpoint" asks for and saves every field.
+# Answers are sent only once their prompt appears, over a real terminal.
+cat > "$TMP/tty_add.py" <<'PY'
+import os, pty, select, sys
+name, steps = sys.argv[1], [a.split("=", 1) for a in sys.argv[2:]]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", "-c", os.environ["CC_BIN"] + ' add "$1"', "bash", name])
+buf = b""
+while True:
+    if not select.select([fd], [], [], 10)[0]:
+        os.kill(pid, 9); sys.exit("timed out: %r" % buf)
+    try: chunk = os.read(fd, 1024)
+    except OSError: break
+    if not chunk: break
+    buf += chunk
+    if steps and steps[0][0].encode() in buf:
+        os.write(fd, steps.pop(0)[1].encode() + b"\n"); buf = b""
+status = os.waitpid(pid, 0)[1]
+sys.exit("unasked: %r" % steps if steps else int(status != 0))
+PY
+CC_BIN="$CC_BIN" python3 "$TMP/tty_add.py" tty-gw "Type:=2" "Base URL:=https://tty.example" \
+  "API key=ttykey" "Main model=mm" "Small/fast model=sm" || fail "interactive custom add failed"
+python3 - "$TMP/root/tty-gw/endpoint.json" <<'PY' || fail "interactive endpoint.json is wrong"
+import json, sys
+e = json.load(open(sys.argv[1]))["env"]
+assert (e["ANTHROPIC_BASE_URL"], e["ANTHROPIC_API_KEY"]) == ("https://tty.example", "ttykey")
+assert (e["ANTHROPIC_MODEL"], e["ANTHROPIC_DEFAULT_HAIKU_MODEL"]) == ("mm", "sm")
+PY
+if CC_BIN="$CC_BIN" python3 "$TMP/tty_add.py" tty-bad "Type:=2" "Base URL:=" 2>/dev/null; then fail "empty base URL accepted"; fi
+[ ! -e "$TMP/root/tty-bad" ] || fail "failed interactive add created a profile"
+$CC_BIN delete tty-gw -y >/dev/null
+
 # bad add usage creates nothing
 bad() { if printf 'k' | $CC_BIN add bad "$@" >/dev/null 2>&1; then fail "add accepted: $*"; fi; }
 bad --base-url https://x
@@ -151,8 +189,8 @@ $CC_BIN delete x -y >/dev/null 2>&1
 
 # --- install.sh, piped as in the README, from a local file:// copy ---
 I="$TMP/install"; mkdir -p "$I"
-# Isolate HOME so the alias-writing install never touches real shell profiles.
-export HOME="$TMP/home"; mkdir -p "$HOME/.config/fish"
+# HOME is the fixture, so the alias-writing install never touches real shell profiles.
+mkdir -p "$HOME/.config/fish"
 printf 'alias aic=custom\n' > "$HOME/.bashrc"   # pre-existing alias: must be updated in place
 : > "$HOME/.zshrc"; : > "$HOME/.profile"; : > "$HOME/.config/fish/config.fish"
 inst() { CC_PROFILE_BIN_DIR="$I" CC_PROFILES_URL="$1" bash < install.sh; }
