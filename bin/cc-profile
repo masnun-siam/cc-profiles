@@ -217,7 +217,10 @@ cmd_add() {
     read -r -p "Type: 1) Subscription (normal /login)  2) Custom endpoint [1]: " kind || die "input closed before type"
     case "$kind" in
       ""|1) ;;
-      2) key_stdin=1;;
+      2)
+        key_stdin=1
+        read -r -p "Base URL: " base_url || die "input closed before base URL"
+        [ -n "$base_url" ] || die "base URL is empty";;
       *) die "choose 1 or 2";;
     esac
   elif [ -z "$base_url" ] && [ -n "$key_stdin$model$small_model" ]; then
